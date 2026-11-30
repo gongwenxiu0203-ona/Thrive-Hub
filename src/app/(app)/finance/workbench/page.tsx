@@ -24,7 +24,7 @@ export const metadata = { title: "财务工作台 · Thraive" };
 const BILLING_PAGE_SIZE = 50;
 const BILLING_PAGE_SIZE_MAX = 100;
 const BILLING_SCOPES = ["all", "related", "applied", "reviewed", "to_review"] as const;
-const BILLING_STATUSES = ["ALL", "SUBMITTED", "PROCESSING", "PARTIAL", "COMPLETED", "REJECTED", "CANCELLED"] as const;
+const BILLING_STATUSES = ["ALL", "SUBMITTED", "PROCESSING", "PARTIAL", "COMPLETED", "REJECTED", "WITHDRAWN", "CANCELLED"] as const;
 type BillingScope = (typeof BILLING_SCOPES)[number];
 
 function positiveInteger(value: string | undefined, fallback: number, max: number) {
@@ -263,7 +263,7 @@ export default async function FinanceWorkbenchPage({
           ...billingBaseFilters,
         ],
       };
-  const countStatuses = ["SUBMITTED", "PROCESSING", "PARTIAL", "COMPLETED", "REJECTED", "ALL"] as const;
+  const countStatuses = ["SUBMITTED", "PROCESSING", "PARTIAL", "COMPLETED", "REJECTED", "WITHDRAWN", "ALL"] as const;
   const focusedBillingTotal = canViewBilling && focusedBillingRequestId
     ? await prisma.billingRequest.count({ where: billingWhere })
     : 0;

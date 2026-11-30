@@ -15,7 +15,7 @@ import { createPayeeSnapshot, isPayeeCategoryAllowed } from '@/lib/financePayee'
 import type { submitManualBillingRequest, createSupplierAndPaymentRequest, createExpenseClaim } from './financeUnified';
 
 type BaseBillingInput=Parameters<typeof submitManualBillingRequest>[0];
-type BillingInput=Omit<BaseBillingInput,'items'>&{items:Array<BaseBillingInput['items'][number]&{id?:string;projectConfirmationId?:string|null}>};
+type BillingInput=Omit<BaseBillingInput,'items'>&{sourceType?:string;items:Array<BaseBillingInput['items'][number]&{id?:string;projectConfirmationId?:string|null}>};
 type PaymentInput=Parameters<typeof createSupplierAndPaymentRequest>[0]&{items?:Array<{description:string;amount:number;currency?:string;invoiceUrls?:string|string[]}>};
 type ExpenseInput=Parameters<typeof createExpenseClaim>[0];
 const feature=(kind:FinanceRequestKind)=>kind==='BILLING_REQUEST'?'finance.billing_requests':kind==='PAYMENT_REQUEST'?'finance.payment_requests':'finance.expenses';
@@ -36,14 +36,49 @@ async function editable(tx:Prisma.TransactionClient,kind:FinanceRequestKind,id:s
   const snap=await financeRequestSnapshot(tx,kind,id);const r=snap.record;
   const owner='employeeId' in r?r.employeeId:r.applicantId;
   if(owner!==userId)throw new Error('仅申请本人可以编辑重提。');
-  if(r.status!=='REJECTED')throw new Error('仅已退回申请可以编辑重提，请刷新。');
+  if(!['REJECTED','WITHDRAWN'].includes(r.status))throw new Error('仅已退回或已撤回申请可以编辑重提，请刷新。');
   if('sourceType' in r){
-    if(r.sourceType!=='MANUAL'||!('manualItems' in r))throw new Error('该申请来自对账业务，请回原对账流程修改，不能在此修改财务金额。');
+    if(!['MANUAL','RECONCILIATION'].includes(r.sourceType))throw new Error('该申请来源不支持同单修改。');
     if(await tx.invoice.count({where:{billingRequestId:id}}))throw new Error('该申请已有票据事实，不能重提。');
-    if('lines' in r&&r.lines.length)throw new Error('存在分摊关联的申请不能重提。');
+    if(r.sourceType==='MANUAL'&&'lines' in r&&r.lines.length)throw new Error('存在分摊关联的申请不能重提。');
   }else if(r.paidAt||normalizeFinanceUrls(r.paymentProofUrls).length||('transactionNo' in r&&r.transactionNo))throw new Error('该申请已有付款核销事实，不能重提。');
   if(snap.attachments.some(a=>a.attachmentType==='PAYMENT_PROOF'))throw new Error('该申请已有付款凭证，不能重提。');
   return snap;
+}
+
+/** Withdraw the live pending round, never create a replacement request. */
+export async function withdrawFinanceRequest(kind:FinanceRequestKind,id:string){
+  try{
+    const session=await authorize(kind);
+    await prisma.$transaction(async tx=>{
+      const old=await financeRequestSnapshot(tx,kind,id);const r=old.record;
+      if(('employeeId'in r?r.employeeId:r.applicantId)!==session.userId)throw new Error('仅申请本人可以撤回。');
+      if(r.status!=='SUBMITTED')throw new Error('仅初审前的待审核申请可以撤回。');
+      const steps=await tx.financeApprovalStep.findMany({where:{entityType:kind,entityId:id}});
+      const first=steps.find(s=>s.stepNo===1),second=steps.find(s=>s.stepNo===2);
+      if(!first||first.status!=='PENDING'||first.actedAt||first.operatorId||!second||second.status!=='PENDING'||second.actedAt||second.operatorId)throw new Error('申请已审核、免审批或进入财务处理，不能撤回。');
+      if('sourceType'in r){if(r.acceptedAt||r.acceptedById||r.completedAt||await tx.invoice.count({where:{billingRequestId:id}}))throw new Error('申请已有财务处理或票据事实，不能撤回。');}
+      else if(r.paidAt||normalizeFinanceUrls(r.paymentProofUrls).length||('approvedAt'in r&&r.approvedAt)||('transactionNo'in r&&r.transactionNo))throw new Error('申请已有审核或付款事实，不能撤回。');
+      if(old.attachments.some(a=>a.attachmentType==='PAYMENT_PROOF'))throw new Error('申请已有付款凭证，不能撤回。');
+      const policy=await tx.financeRequestRevision.findFirst({where:{entityType:kind,entityId:id},orderBy:{revisionNo:'desc'},select:{policySnapshot:true}});
+      const before=await captureFinanceRevision(tx,kind,id,session.userId);
+      if(policy)await tx.financeRequestRevision.update({where:{id:before.id},data:{policySnapshot:policy.policySnapshot}});
+      const claim=await tx.financeApprovalStep.updateMany({where:{id:first.id,status:'PENDING',actedAt:null,operatorId:null},data:{status:'WITHDRAWN',operatorId:session.userId,actedAt:new Date(),comment:'申请人撤回修改'}});
+      if(claim.count!==1)throw new Error('审核状态已变化，撤回未执行。');
+      const where={id,status:'SUBMITTED',updatedAt:r.updatedAt};
+      const changed=kind==='BILLING_REQUEST'?await tx.billingRequest.updateMany({where,data:{status:'WITHDRAWN'}}):kind==='PAYMENT_REQUEST'?await tx.paymentRequest.updateMany({where,data:{status:'WITHDRAWN'}}):await tx.expenseClaim.updateMany({where,data:{status:'WITHDRAWN'}});
+      if(changed.count!==1)throw new Error('申请已被处理，请刷新。');
+      await tx.financeApprovalStep.updateMany({where:{id:second.id,status:'PENDING',actedAt:null,operatorId:null},data:{status:'WITHDRAWN',comment:'申请撤回，等待重新提交'}});
+      const reminders=await tx.reminder.findMany({where:{content:{contains:id},type:{in:['BILLING_REVIEW','PAYMENT_REVIEW','EXPENSE_REVIEW']},deletedAt:null},select:{id:true}});
+      const ids=reminders.map(row=>row.id);
+      await tx.reminder.updateMany({where:{id:{in:ids}},data:{isRead:true,deletedAt:new Date()}});
+      await tx.feishuNotificationDelivery.updateMany({where:{reminderId:{in:ids},status:{in:['PENDING','FAILED','PROCESSING']}},data:{status:'CANCELLED',leaseToken:null,leaseUntil:null}});
+      const after=await captureFinanceRevision(tx,kind,id,session.userId);
+      if(policy)await tx.financeRequestRevision.update({where:{id:after.id},data:{policySnapshot:policy.policySnapshot}});
+      await recordFinanceEvent(tx,kind,id,session.userId,'WITHDRAW','申请人审核前撤回修改，保留原单号','SUBMITTED','WITHDRAWN');
+    });
+    revalidatePath('/finance/workbench');revalidatePath('/finance');return {ok:true as const,id};
+  }catch(error){return {ok:false as const,error:error instanceof Error?error.message:'撤回失败。'};}
 }
 
 export async function getFinanceRequestEditData(entityType:FinanceRequestKind,id:string){
@@ -60,6 +95,7 @@ export async function getFinanceRequestEditData(entityType:FinanceRequestKind,id
       else if('supplierId' in r){const p=json(r.payeeSnapshot);const supplier=r.supplierId?await tx.supplier.findUnique({where:{id:r.supplierId}}):null;input={supplierName:supplier?.name||String(p.name||p.accountName||''),supplierType:r.requestType,country:String(p.country||''),accountName:String(p.accountName||''),accountNumber:String(p.accountNumber||''),bankName:String(p.bankName||''),swiftCode:String(p.swiftCode||''),payeeMode:(p.paymentMethod|| (p.payeeProfileId?'PROFILE':'NONE')) as PaymentInput['payeeMode'],payeeAccountProfileId:p.payeeProfileId?String(p.payeeProfileId):undefined,payerAccountProfileId:p.payerProfileId?String(p.payerProfileId):undefined,payerEntity:r.payerEntity,payerAccountKey:r.payerAccountKey||undefined,reason:r.reason,currency:r.currency,amount:r.amount,scheduledAt:r.scheduledAt?.toISOString().slice(0,10),relatedInvoiceId:r.relatedInvoiceId||undefined,relatedReceiptId:r.relatedReceiptId||undefined,note:r.note||undefined,invoiceUrls:r.items.flatMap(i=>{try{return JSON.parse(i.invoiceUrls);}catch{return [];}}),attachmentUrls,reviewerId:step?.assigneeId||undefined};}
       else {const p=json(r.payeeSnapshot);input={reimbursementEntity:r.reimbursementEntity,currency:r.currency,accountName:String(p.accountName||''),accountNumber:String(p.accountNumber||''),note:r.note||undefined,attachmentUrls,reviewerId:step?.assigneeId||undefined,items:r.items.map(i=>({...i,expenseDate:i.expenseDate.toISOString().slice(0,10),invoiceTitle:i.invoiceTitle||undefined,invoiceNumber:i.invoiceNumber||undefined,remark:i.remark||undefined,invoiceUrls:JSON.parse(i.invoiceUrls||'[]')}))};}
       if('supplierId' in r&&'supplierType' in input)input.items=[...r.items].sort((a,b)=>a.sortOrder-b.sortOrder||a.id.localeCompare(b.id)).map(i=>({description:i.description,amount:i.amount,currency:i.currency,invoiceUrls:JSON.parse(i.invoiceUrls||'[]')}));
+      if('sourceType'in r)(input as BillingInput).sourceType=r.sourceType;
       return {entityType,id,requestNo:'claimNo'in r?r.claimNo:r.requestNo,updatedAt:r.updatedAt,record:r,attachments:snapshot.attachments,revisionNo:revision?.revisionNo??0,reviewerId:step?.assigneeId||undefined,input};
     });
     return {ok:true as const,data};
@@ -93,21 +129,21 @@ async function resubmit(kind:FinanceRequestKind,id:string,reviewerId:string|unde
     await prisma.$transaction(async tx=>{
       const old=await editable(tx,kind,id,session.userId);
       // First write is a compare-and-swap. All captures and replacements roll back on conflict.
-      const where={id,status:'REJECTED',updatedAt:old.record.updatedAt};
+      const where={id,status:old.record.status,updatedAt:old.record.updatedAt};
       const claim=kind==='BILLING_REQUEST'?await tx.billingRequest.updateMany({where,data:{status:'SUBMITTED'}}):kind==='PAYMENT_REQUEST'?await tx.paymentRequest.updateMany({where,data:{status:'SUBMITTED'}}):await tx.expenseClaim.updateMany({where,data:{status:'SUBMITTED'}});
       if(claim.count!==1)throw new Error('申请已被其他操作修改，请刷新。');
       // Capture exact rejected contents and acted steps before overwriting the live round.
       const originalRevision=await tx.financeRequestRevision.findFirst({where:{entityType:kind,entityId:id},orderBy:{revisionNo:'desc'},select:{policySnapshot:true}});
       const previous=await captureFinanceRevision(tx,kind,id,session.userId);
       await tx.financeRequestRevision.update({where:{id:previous.id},data:{snapshot:JSON.stringify(old),...(originalRevision?{policySnapshot:originalRevision.policySnapshot}:{})}});
-      await recordFinanceEvent(tx,kind,id,session.userId,'REVISION_ARCHIVED','保存退回版本','REJECTED','REJECTED');
+      await recordFinanceEvent(tx,kind,id,session.userId,'REVISION_ARCHIVED','保存修改前版本',old.record.status,old.record.status);
       await update(tx,session.userId);
       await tx.financeApprovalStep.deleteMany({where:{entityType:kind,entityId:id}});
       await tx.reminder.updateMany({where:{content:{contains:id},type:{in:['BILLING_REVIEW','PAYMENT_REVIEW','EXPENSE_REVIEW','FINANCE_RESULT']},isRead:false},data:{isRead:true}});
       const reviewer=await createTwoStageFinanceApproval(tx,kind,id,reviewerId);
       if(reviewer.reviewRequired)await tx.reminder.create({data:{title:'财务申请已修改重提',content:`申请人已修改重提，请重新审核。\n[[href:/finance/workbench?${kind==='BILLING_REQUEST'?`focusBillingRequest=${id}`:`mainTab=PAYMENT&focusRequest=${id}`}]]`,remindDate:new Date(),type:kind==='BILLING_REQUEST'?'BILLING_REVIEW':kind==='PAYMENT_REQUEST'?'PAYMENT_REVIEW':'EXPENSE_REVIEW',targetId:reviewer.id,createdById:session.userId}});
       await captureFinanceRevision(tx,kind,id,session.userId);
-      await recordFinanceEvent(tx,kind,id,session.userId,'RESUBMIT','同单修改后重新提交','REJECTED',kind!=='BILLING_REQUEST'&&!reviewer.reviewRequired?'APPROVED':'SUBMITTED');
+      await recordFinanceEvent(tx,kind,id,session.userId,'RESUBMIT','同单修改后重新提交',old.record.status,kind!=='BILLING_REQUEST'&&!reviewer.reviewRequired?'APPROVED':'SUBMITTED');
     });
     revalidatePath('/finance/workbench');return {ok:true as const,id,request:{id}};
   }catch(error){return {ok:false as const,error:error instanceof Error?error.message:'修改重提失败。'};}
@@ -117,6 +153,7 @@ export async function resubmitManualBillingRequest(id:string,input:BillingInput)
   return resubmit('BILLING_REQUEST',id,input.reviewerId,async(tx,userId)=>{
     if(!['INVOICE','DOMESTIC'].includes(input.documentType)||!input.items.length||input.items.length>50)throw new Error('请选择票据类型并填写1至50条明细。');
     const original=await tx.billingRequest.findUniqueOrThrow({where:{id},include:{manualItems:{orderBy:[{sortOrder:'asc'},{id:'asc'}]}}});
+    if(original.sourceType!=='MANUAL')throw new Error('对账来源申请必须使用同单重提入口，不能修改已确认金额。');
     const linked=original.manualItems.some(i=>i.projectConfirmationId);
     if(linked){
       if(input.customerId!==original.customerId||(input.contractId||null)!==original.contractId||input.documentType!==original.documentType||input.items.length!==original.manualItems.length)throw new Error('项目关联申请必须保留原客户、合同、票据类型和明细行数，不能修改项目归属。');
@@ -139,6 +176,18 @@ export async function resubmitManualBillingRequest(id:string,input:BillingInput)
     if(input.documentType==='DOMESTIC'){const meta=domesticMetadata(input.note);if(!['NORMAL','SPECIAL','VAT_ORDINARY','VAT_SPECIAL'].includes(meta.invoiceKind||''))throw new Error('请选择普票或专票。');const details=await resolveDomesticBillingDetails(tx,input.note,input.customerId,true);if(!details)throw new Error('开票资料不存在或已停用，请重新选择。');applicantNote='DOMESTIC_META:'+JSON.stringify({profileId:meta.profileId,invoiceKind:meta.invoiceKind,snapshot:{...details,source:'SNAPSHOT'}});}
     await replaceAttachments(tx,'BILLING_REQUEST',id,userId,input.attachmentUrls);
     await tx.billingRequest.update({where:{id},data:{customerId:input.customerId,contractId:input.contractId||null,legalEntityKey:customer.brandName,documentType:input.documentType,currency:items[0].currency,requestedAmount:round(items.reduce((s,i)=>s+i.amount,0)),applicantNote,rejectionReason:null,acceptedById:null,acceptedAt:null,completedAt:null,submittedAt:new Date(),manualItems:{deleteMany:{},create:items}}});
+  });
+}
+
+export async function resubmitReconciliationBillingRequest(id:string,input:{note?:string;attachmentUrls?:string[];reviewerId?:string}){
+  return resubmit('BILLING_REQUEST',id,input.reviewerId,async(tx,userId)=>{
+    const original=await tx.billingRequest.findUniqueOrThrow({where:{id},include:{lines:{include:{reconciliation:true}}}});
+    if(original.sourceType!=='RECONCILIATION'||!original.lines.length)throw new Error('该申请不是有效的对账来源申请。');
+    if(original.lines.some(line=>line.reconciliation.deletedAt||line.reconciliation.status!=='CONFIRMED'))throw new Error('源对账记录已失效，请先核对原对账流程。');
+    const amount=round(original.lines.reduce((sum,line)=>sum+line.requestedAmount,0));
+    if(Math.abs(amount-original.requestedAmount)>0.001)throw new Error('原申请金额与分摊不一致，请核对。');
+    await replaceAttachments(tx,'BILLING_REQUEST',id,userId,input.attachmentUrls);
+    await tx.billingRequest.update({where:{id},data:{applicantNote:original.documentType==='DOMESTIC'?original.applicantNote:input.note?.trim()||null,rejectionReason:null,submittedAt:new Date()}});
   });
 }
 

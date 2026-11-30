@@ -10,7 +10,7 @@ import { captureFinanceRevision, recordFinanceEvent } from '@/lib/financeRequest
 import { confirmationSubmissionIssue } from "@/lib/reconciliationConfirmation";
 import { retireUnpaidInvoiceReceivable } from '@/lib/invoiceVoidLifecycle';
 
-const REQUEST_STATUSES = ["SUBMITTED", "PROCESSING"];
+const REQUEST_STATUSES = ["SUBMITTED", "PROCESSING", "WITHDRAWN"];
 
 function money(value: number) {
   return Math.round((value + Number.EPSILON) * 100) / 100;

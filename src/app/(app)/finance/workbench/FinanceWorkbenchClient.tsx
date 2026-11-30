@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { withdrawFinanceRequest } from "@/actions/financeResubmit";
 import { OperationPermissionNotice } from "@/components/OperationPermissionNotice";
 import { Fragment, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -125,7 +126,7 @@ type OutgoingRow = {
   paymentProofUrls: string[];
 };
 type BillingFilter =
-  "ALL" | "SUBMITTED" | "PROCESSING" | "PARTIAL" | "COMPLETED" | "REJECTED";
+  "ALL" | "SUBMITTED" | "PROCESSING" | "PARTIAL" | "COMPLETED" | "REJECTED" | "WITHDRAWN";
 type BillingScope = "all" | "related" | "applied" | "reviewed" | "to_review";
 type BillingPagination = {
   page: number;
@@ -179,6 +180,7 @@ const billingLabels: Record<string, string> = {
   PARTIAL: "部分开票",
   COMPLETED: "已开票",
   REJECTED: "已驳回",
+  WITHDRAWN: "已撤回",
   CANCELLED: "已取消",
 };
 
@@ -287,6 +289,17 @@ export function FinanceWorkbenchClient({
     "ALL" | OutgoingRow["category"] | "EXPENSE"
   >("ALL");
   const [outgoingStatus, setOutgoingStatus] = useState("ALL");
+  function withdrawForEdit(kind: "BILLING_REQUEST" | "PAYMENT_REQUEST" | "EXPENSE_CLAIM", id: string) {
+    if (!window.confirm("确认撤回修改？保留原单号，修改后重新提交审核。")) return;
+    startTransition(async () => {
+      try {
+      const result = await withdrawFinanceRequest(kind, id);
+      if (!result.ok) { setError(result.error ?? "撤回失败"); return; }
+      router.push(`/finance/workbench?editRequestType=${kind}&editRequestId=${encodeURIComponent(id)}`);
+      router.refresh();
+      } catch { setError("撤回失败，请稍后重试"); }
+    });
+  }
   const [exporting, setExporting] = useState(false);
   const filteredOutgoing = outgoingRequests.filter(
     (row) =>
@@ -608,6 +621,7 @@ export function FinanceWorkbenchClient({
                     "PARTIAL",
                     "COMPLETED",
                     "REJECTED",
+                    "WITHDRAWN",
                     "ALL",
                   ] as BillingFilter[]
                 ).map((status) => (
@@ -691,7 +705,7 @@ export function FinanceWorkbenchClient({
                         )}
                       </td>
                       <td className="px-5 text-right">
-                        {row.status === "REJECTED" && row.applicantId === currentUserId && <Link className="mr-3 text-xs font-medium text-brand-700 hover:underline" href={`/finance/workbench?editRequestType=BILLING_REQUEST&editRequestId=${encodeURIComponent(row.id)}`}>修改并重新提交</Link>}
+                        {row.status === "SUBMITTED" && row.approvalStatus === "PENDING" && row.applicantId === currentUserId && <button type="button" className="mr-3 font-medium text-brand-700" disabled={pending} onClick={() => withdrawForEdit("BILLING_REQUEST", row.id)}>撤回修改</button>}{["REJECTED", "WITHDRAWN"].includes(row.status) && row.applicantId === currentUserId && <Link className="mr-3 text-xs font-medium text-brand-700 hover:underline" href={`/finance/workbench?editRequestType=BILLING_REQUEST&editRequestId=${encodeURIComponent(row.id)}`}>修改并重新提交</Link>}
                         {row.status === "SUBMITTED" && row.approvalStatus === "PENDING" && row.reviewerId === currentUserId && <button type="button" className="mr-3 text-xs font-medium text-brand-700 hover:underline" disabled={pending} onClick={() => { setReviewingBilling(row); setReviewReason(""); }}>审核</button>}
                         {isAdmin && <button type="button" className="mr-3 text-xs font-medium text-rose-700 hover:underline" onClick={() => { setDeleting(row); setDeleteReason(""); }}>删除</button>}
                         {row.documents.map((document, index) => (
@@ -1025,7 +1039,7 @@ export function FinanceWorkbenchClient({
                   </button>
                 ))}
                 <select aria-label="付款申请状态筛选" className="input h-9 w-32 py-1 text-xs" value={outgoingStatus} onChange={(event) => setOutgoingStatus(event.target.value)}>
-                  <option value="ALL">全部状态</option><option value="SUBMITTED">待审核</option><option value="APPROVED">待付款</option><option value="REJECTED">已退回</option><option value="PAID">已付款</option><option value="CANCELLED">已删除</option>
+                  <option value="ALL">全部状态</option><option value="SUBMITTED">待审核</option><option value="APPROVED">待付款</option><option value="REJECTED">已退回</option><option value="WITHDRAWN">已撤回</option><option value="PAID">已付款</option><option value="CANCELLED">已删除</option>
                 </select>
               </div>
               <div className="flex gap-2">
@@ -1111,11 +1125,11 @@ export function FinanceWorkbenchClient({
                                 : "其他"}
                       </td>
                       <td>{row.objectName}</td>
-                      <td>{row.status}</td>
+                      <td>{row.status === "WITHDRAWN" ? "已撤回" : row.status}</td>
                       <td className="text-right">
                         {money(row.amount, row.currency)}
                       </td>
-<td className="px-3 text-right"><div className="flex flex-wrap justify-end gap-x-3 gap-y-1">{row.status === "REJECTED" && row.applicantId === currentUserId && <Link className="font-medium text-brand-700 hover:underline" href={`/finance/workbench?editRequestType=${row.kind === "PAYMENT" ? "PAYMENT_REQUEST" : "EXPENSE_CLAIM"}&editRequestId=${encodeURIComponent(row.id)}`}>修改并重新提交</Link>}{row.approvalStatus === "PENDING" && row.reviewerId === currentUserId && <button type="button" className="font-medium text-brand-700 hover:underline" disabled={pending} onClick={() => { setReviewingOutgoing(row); setReviewReason(""); }}>审核</button>}{isAdmin && ["SUBMITTED", "REJECTED"].includes(row.status) && <button type="button" className="font-medium text-rose-700 hover:underline" onClick={() => { setSelectedOutgoing([row.id]); setBatchReason(""); setBatchDialog("DELETE"); }}>删除</button>}<button type="button" className="text-brand-700 hover:underline" onClick={() => setExpandedOutgoing(expandedOutgoing === row.id ? null : row.id)}>{expandedOutgoing === row.id ? "收起详情" : "详情"}</button>{row.status === "APPROVED" && canEditPayment && <button type="button" className="font-medium text-brand-700 hover:underline" onClick={() => { setPaymentError(""); setPaying(row); setPaymentForm({ paidAt: new Date().toISOString().slice(0, 10), transactionNo: "", proofUrls: "", comment: "" }); }}>核销</button>}{row.paymentProofUrls.map((url, index) => <button type="button" key={url} disabled={downloadingProof !== null} onClick={() => void downloadPaymentProof(url)} className="font-medium text-brand-700 hover:underline disabled:opacity-50">{downloadingProof === url ? "下载中…" : "下载凭证"}{row.paymentProofUrls.length > 1 ? index + 1 : ""}</button>)}</div></td>
+<td className="px-3 text-right"><div className="flex flex-wrap justify-end gap-x-3 gap-y-1">{row.status === "SUBMITTED" && row.approvalStatus === "PENDING" && row.applicantId === currentUserId && <button type="button" className="mr-3 font-medium text-brand-700" disabled={pending} onClick={() => withdrawForEdit(row.kind === "PAYMENT" ? "PAYMENT_REQUEST" : "EXPENSE_CLAIM", row.id)}>撤回修改</button>}{["REJECTED", "WITHDRAWN"].includes(row.status) && row.applicantId === currentUserId && <Link className="font-medium text-brand-700 hover:underline" href={`/finance/workbench?editRequestType=${row.kind === "PAYMENT" ? "PAYMENT_REQUEST" : "EXPENSE_CLAIM"}&editRequestId=${encodeURIComponent(row.id)}`}>修改并重新提交</Link>}{row.status === "SUBMITTED" && row.approvalStatus === "PENDING" && row.reviewerId === currentUserId && <button type="button" className="font-medium text-brand-700 hover:underline" disabled={pending} onClick={() => { setReviewingOutgoing(row); setReviewReason(""); }}>审核</button>}{isAdmin && ["SUBMITTED", "REJECTED"].includes(row.status) && <button type="button" className="font-medium text-rose-700 hover:underline" onClick={() => { setSelectedOutgoing([row.id]); setBatchReason(""); setBatchDialog("DELETE"); }}>删除</button>}<button type="button" className="text-brand-700 hover:underline" onClick={() => setExpandedOutgoing(expandedOutgoing === row.id ? null : row.id)}>{expandedOutgoing === row.id ? "收起详情" : "详情"}</button>{row.status === "APPROVED" && canEditPayment && <button type="button" className="font-medium text-brand-700 hover:underline" onClick={() => { setPaymentError(""); setPaying(row); setPaymentForm({ paidAt: new Date().toISOString().slice(0, 10), transactionNo: "", proofUrls: "", comment: "" }); }}>核销</button>}{row.paymentProofUrls.map((url, index) => <button type="button" key={url} disabled={downloadingProof !== null} onClick={() => void downloadPaymentProof(url)} className="font-medium text-brand-700 hover:underline disabled:opacity-50">{downloadingProof === url ? "下载中…" : "下载凭证"}{row.paymentProofUrls.length > 1 ? index + 1 : ""}</button>)}</div></td>
                     </tr>
                     {expandedOutgoing === row.id && <tr><td colSpan={7} className="bg-[#faf8ff] px-5 py-4"><OutgoingDetails row={row} />{row.applicantId === currentUserId && row.approvalStatus === "PENDING" && <label className="mt-3 block max-w-md text-xs font-medium text-slate-600">更换审核人<select className="input mt-1" value={row.reviewerId ?? ""} disabled={pending} onChange={(event) => changeOutgoingReviewer(row, event.target.value)}>{reviewerOptions.map((option) => <option key={option.id} value={option.id}>{option.label} · {option.email}</option>)}</select></label>}</td></tr>}
                     </Fragment>

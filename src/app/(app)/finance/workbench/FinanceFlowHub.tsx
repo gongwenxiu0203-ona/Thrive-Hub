@@ -1,4 +1,5 @@
 "use client";
+import { withdrawFinanceRequest, resubmitReconciliationBillingRequest } from "@/actions/financeResubmit";
 
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -184,11 +185,12 @@ export function FinanceFlowHub({
   const [message, setMessage] = useState("");
   const [submitFailed, setSubmitFailed] = useState(false);
   async function submit(kind: SubmitKind, payload: Record<string, unknown>) {
+    if (editId && !editInput) { setSubmitFailed(true); setMessage("原申请尚未加载，不能提交，请刷新重试。"); return false; }
     if (editInput) payload = { ...editInput, ...payload };
     if (editId && editType !== (kind === "BILLING" ? "BILLING_REQUEST" : kind === "PAYMENT" ? "PAYMENT_REQUEST" : kind === "EXPENSE" ? "EXPENSE_CLAIM" : "")) {
       setSubmitFailed(true); setMessage("原申请类型不匹配，请返回原申请重新打开编辑。"); return false;
     }
-    if (editInput) {
+    if (editInput && editInput.sourceType !== "RECONCILIATION") {
       const stale = kind === "BILLING" ? !data.customers.some(row => row.id === payload.customerId) || Boolean(payload.contractId && !data.contracts.some(row => row.id === payload.contractId))
         : kind === "PAYMENT" ? !data.payerAccounts.some(row => row.id === payload.payerAccountProfileId) || Boolean(payload.payeeAccountProfileId && !data.payeeAccounts.some(row => row.id === payload.payeeAccountProfileId)) : false;
       if (stale) { setSubmitFailed(true); setMessage("原关联对象或账户已失效，请重新选择有效对象后再提交。原始数据不会自动替换。"); return false; }
@@ -199,7 +201,8 @@ export function FinanceFlowHub({
     try {
       let result: { ok: boolean; error?: string };
       if (editId && editInput && kind !== "PROFILE") {
-        if (kind === "BILLING") result = await resubmitManualBillingRequest(editId, payload as Parameters<typeof resubmitManualBillingRequest>[1]);
+        if (kind === "BILLING" && editInput.sourceType === "RECONCILIATION") result = await resubmitReconciliationBillingRequest(editId, payload as Parameters<typeof resubmitReconciliationBillingRequest>[1]);
+        else if (kind === "BILLING") result = await resubmitManualBillingRequest(editId, payload as Parameters<typeof resubmitManualBillingRequest>[1]);
         else if (kind === "PAYMENT") result = await resubmitSupplierPaymentRequest(editId, payload as Parameters<typeof resubmitSupplierPaymentRequest>[1]);
         else result = await resubmitEmployeeExpenseClaim(editId, payload as Parameters<typeof resubmitEmployeeExpenseClaim>[1]);
         if (result.ok) {
@@ -236,6 +239,7 @@ export function FinanceFlowHub({
     }
   }
   if (editId && !editInput) return <section className="card p-5" role={editError ? "alert" : "status"}>{editError || "正在读取原申请，请稍候…"}</section>;
+  if (editId && editInput?.sourceType === "RECONCILIATION") return <section className="card space-y-4 p-5"><h2 className="font-semibold">修改原对账开票申请</h2><p className="text-sm text-slate-600">单号：{String(originalSnapshot.requestNo || "")}。原对账、合同和金额保持不变；如需改金额，请返回原对账流程核对。</p><label className="block text-sm">申请备注<textarea className="input mt-1 min-h-24" value={String(editInput.note || "")} onChange={event => setEditInput({ ...editInput, note: event.target.value })} /></label><p className="text-xs text-slate-500">原附件继续保留，重新提交沿用原单号并重新进入审核。</p>{message && <p role="status" className={submitFailed ? "text-sm text-rose-700" : "text-sm text-slate-600"}>{message}</p>}<div className="flex gap-2"><button type="button" className="btn-primary" disabled={busy} onClick={() => void submit("BILLING", editInput)}>{busy ? "提交中…" : "保存修改并重新提交"}</button><button type="button" className="btn-secondary" disabled={busy} onClick={() => router.replace("/finance/workbench")}>返回</button></div></section>;
   if (module === "HOME")
     return (
       <section className="card overflow-hidden">
@@ -307,7 +311,7 @@ export function FinanceFlowHub({
           {message}
         </p>
       )}
-      {editId && <p className="mx-5 mt-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">正在修改退回的原申请，重新提交后保留原单号并开始新一轮审核。请核对原有账户、附件和明细。</p>}
+      {editId && <p className="mx-5 mt-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">正在修改已退回或已撤回的原申请，重新提交后保留原单号并开始新一轮审核。请核对原有账户、附件和明细。</p>}
       {editId && <details className="mx-5 mt-3 rounded-lg border border-slate-200 p-3 text-sm"><summary className="cursor-pointer font-medium">原单快照（关联失效时供核对，不自动切换账户）</summary><dl className="mt-3 grid gap-3 md:grid-cols-2">{["requestNo", "supplierName", "payerEntity", "accountName", "accountNumber", "bankName", "reimbursementEntity", "note"].filter(key => originalSnapshot[key]).map(key => <div key={key}><dt className="text-xs text-slate-500">{({requestNo:"原单号",supplierName:"原收款对象",payerEntity:"原付款主体",accountName:"原账户名",accountNumber:"原账号",bankName:"原银行",reimbursementEntity:"原报销主体",note:"原备注与票据元数据"} as Record<string,string>)[key]}</dt><dd className="whitespace-pre-wrap break-all">{String(originalSnapshot[key])}</dd></div>)}</dl></details>}
       {module === "BILLING" && (
         <>
@@ -1960,6 +1964,7 @@ function ProgressTable({
     if (row.status === "SUBMITTED") return "待审核";
     if (row.status === "PROCESSING") return "待开票";
     if (row.status === "COMPLETED") return "已开票";
+    if (row.status === "WITHDRAWN") return "已撤回";
     if (row.status === "REJECTED") return "已驳回";
     return row.status;
   };
@@ -1999,10 +2004,10 @@ function ProgressTable({
                     {(row.steps ?? []).map((step) => (
                       <span
                         key={step.label}
-                        className={`rounded-full px-2 py-1 text-xs ${step.status === "APPROVED" ? "bg-emerald-50 text-emerald-700" : step.status === "REJECTED" ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-600"}`}
+                        className={`rounded-full px-2 py-1 text-xs ${row.status === "WITHDRAWN" ? "bg-slate-100 text-slate-600" : step.status === "APPROVED" ? "bg-emerald-50 text-emerald-700" : step.status === "REJECTED" ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-600"}`}
                       >
                         {step.label} ·{" "}
-                        {step.status === "APPROVED"
+                        {row.status === "WITHDRAWN" ? "已暂停" : step.status === "APPROVED"
                           ? "已完成"
                           : step.status === "REJECTED"
                             ? "已驳回"
@@ -2017,7 +2022,8 @@ function ProgressTable({
                   ) : (
                     <span>{statusText(row)}</span>
                   )}
-                  {row.applicantId === currentUserId && row.status === "REJECTED" && <a className="ml-3 font-medium text-brand-700 hover:underline" href={`/finance/workbench?tab=flows&editRequestType=${kind}&editRequestId=${encodeURIComponent(row.id)}`}>修改并重新提交</a>}
+                  {row.applicantId === currentUserId && row.status === "SUBMITTED" && row.steps?.[0]?.status === "PENDING" && <button type="button" className="ml-3 font-medium text-brand-700" disabled={busyId === row.id} onClick={async () => { if (!window.confirm("确认撤回修改？保留原单号，修改后重新提交审核。")) return; setBusyId(row.id); try { const result = await withdrawFinanceRequest(kind, row.id); if (!result.ok) { window.alert(result.error ?? "撤回失败"); return; } window.location.assign(`/finance/workbench?tab=flows&editRequestType=${kind}&editRequestId=${encodeURIComponent(row.id)}`); } catch { window.alert("撤回失败，请稍后重试"); } finally { setBusyId(null); } }}>撤回修改</button>}
+                  {row.applicantId === currentUserId && ["REJECTED", "WITHDRAWN"].includes(row.status) && <a className="ml-3 font-medium text-brand-700 hover:underline" href={`/finance/workbench?tab=flows&editRequestType=${kind}&editRequestId=${encodeURIComponent(row.id)}`}>修改并重新提交</a>}
                   {kind === "BILLING_REQUEST" && row.applicantId === currentUserId && row.documents?.map((document) => (
                     <a key={document.id} href={document.downloadUrl} target="_blank" rel="noreferrer" download className="ml-3 font-medium text-brand-700 hover:underline">
                       {document.label}
@@ -2038,7 +2044,7 @@ function ProgressTable({
                   <div className="mt-3 overflow-x-auto rounded-md border border-slate-200 bg-white">
                     <table className="w-full min-w-[620px] text-xs"><thead><tr className="border-b bg-slate-50 text-left text-slate-500"><th className="p-2">明细</th><th>期间</th><th>数量</th><th>单价</th><th>税率</th><th>税额</th><th>金额</th></tr></thead><tbody>{(row.items ?? []).map((item, index) => <tr key={index} className="border-b last:border-0"><td className="p-2"><span>{item.description}</span>{item.remark?.trim() && <span className="mt-1 block whitespace-pre-wrap break-words text-slate-500">备注：{item.remark}</span>}</td><td>{item.period}</td><td>{item.quantity}</td><td>{item.unitPrice.toFixed(2)}</td><td>{item.taxRate == null ? "不适用" : `${(item.taxRate * 100).toFixed(2)}%`}</td><td>{item.taxAmount == null ? "不适用" : item.taxAmount.toFixed(2)}</td><td>{item.amount.toFixed(2)}</td></tr>)}</tbody></table>
                   </div>
-                  {row.applicantId === currentUserId && row.steps?.[0]?.status === "PENDING" && <label className="mt-3 block max-w-sm text-xs font-medium text-slate-600">更换审核人<select className="input mt-1" value={row.steps?.[0]?.assigneeId ?? ""} disabled={busyId === row.id} onChange={(event) => void changeReviewer(row, event.target.value)}>{reviewerOptions.map((option) => <option key={option.id} value={option.id}>{option.label}{option.subtitle ? ` · ${option.subtitle}` : ""}</option>)}</select></label>}
+                  {row.applicantId === currentUserId && row.status === "SUBMITTED" && row.steps?.[0]?.status === "PENDING" && <label className="mt-3 block max-w-sm text-xs font-medium text-slate-600">更换审核人<select className="input mt-1" value={row.steps?.[0]?.assigneeId ?? ""} disabled={busyId === row.id} onChange={(event) => void changeReviewer(row, event.target.value)}>{reviewerOptions.map((option) => <option key={option.id} value={option.id}>{option.label}{option.subtitle ? ` · ${option.subtitle}` : ""}</option>)}</select></label>}
                   {Boolean(row.attachmentUrls?.length) && <div className="mt-3 space-y-1 text-xs"><p className="font-medium text-slate-700">客户确认金额截图</p>{row.attachmentUrls?.filter(url => /^\/uploads\/[^/]/.test(url) || /^https?:\/\//i.test(url)).map((url, index) => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="block break-all text-brand-700 underline">查看附件 {index + 1}</a>)}</div>}
                   <FinanceRequestTimeline events={row.timeline} />
                 </td></tr>
