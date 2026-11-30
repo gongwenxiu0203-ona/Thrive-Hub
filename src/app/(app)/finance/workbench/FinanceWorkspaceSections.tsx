@@ -5,11 +5,11 @@ import { useEffect, useState, type ReactNode } from "react";
 
 export function FinanceWorkspaceSections({ workbench, flows }: { workbench: ReactNode; flows: ReactNode }) {
   const search = useSearchParams();
-  const routeTarget = search.has("editRequestId") || search.get("tab") === "flows" || search.get("action") === "new-billing" ? "FLOWS" : search.has("focusBillingRequest") || search.has("focusRequest") ? "WORKBENCH" : null;
+  const routeTarget = search.has("editRequestId") || search.get("tab") === "flows" || search.has("focusPaymentRequest") || search.has("focusExpenseClaim") || search.get("action") === "new-billing" ? "FLOWS" : search.has("focusBillingRequest") || search.has("focusRequest") ? "WORKBENCH" : null;
   const [section, setSection] = useState<"WORKBENCH" | "FLOWS">(
     routeTarget ?? "WORKBENCH",
   );
-  const targetId = search.get("editRequestId") ?? search.get("focusBillingRequest") ?? search.get("focusRequest");
+  const targetId = search.get("editRequestId") ?? search.get("focusBillingRequest") ?? search.get("focusPaymentRequest") ?? search.get("focusExpenseClaim") ?? search.get("focusRequest");
   useEffect(() => { if (routeTarget) setSection(routeTarget); }, [routeTarget, targetId]);
 
   return (

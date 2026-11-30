@@ -4,7 +4,7 @@ import path from "path";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { isStaff } from "@/lib/permissions";
-import { findLegacyPaymentProof } from "@/lib/financePaymentProof";
+import { findLegacyPaymentProof, findLegacyFinanceItemAttachment } from "@/lib/financePaymentProof";
 import {
   AttachmentEntityNotFoundError,
   isAttachmentEntityType,
@@ -54,7 +54,7 @@ export async function GET(
     where: { fileUrl: `/uploads/${safeName}`, entityType: { in: ["PAYMENT_REQUEST", "EXPENSE_CLAIM", "BILLING_REQUEST", "BILLING_STAGED", "PAYMENT_STAGED", "EXPENSE_STAGED"] } },
     orderBy: { createdAt: 'desc' },
     select: { entityType: true, entityId: true, uploadedById: true },
-  }) ?? await findLegacyPaymentProof(prisma, `/uploads/${safeName}`)) : null;
+  }) ?? await findLegacyPaymentProof(prisma, `/uploads/${safeName}`) ?? await findLegacyFinanceItemAttachment(prisma, `/uploads/${safeName}`)) : null;
   if ((!attachment || !isAttachmentEntityType(attachment.entityType)) && !financeAttachment) return NextResponse.json({ error: "文件不存在" }, { status: 404 });
 
   try {

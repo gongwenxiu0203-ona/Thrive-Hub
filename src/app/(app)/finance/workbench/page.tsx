@@ -538,9 +538,15 @@ export default async function FinanceWorkbenchPage({
   const financeUserMap = new Map(financeUsers.map((row) => [row.id, row.name]));
   const approvalPolicies = await resolveFinancePoliciesForDisplay(prisma);
   const domesticDetailsById = new Map(await Promise.all(billingRequests.filter(row=>row.documentType==='DOMESTIC').map(async row=>[row.id,await resolveDomesticBillingDetails(prisma,row.applicantNote,row.customerId)] as const)));
-  const visibleBillingIds = billingRequests.map((row) => row.id);
-  const visiblePaymentIds = paymentRequests.map((row) => row.id);
-  const visibleExpenseIds = expenseClaims.map((row) => row.id);
+  // Personal submission history is independent of the processing workbench filters/paging.
+  const [myBillingRequests,myPaymentRequests,myExpenseClaims] = await Promise.all([
+    canViewBilling ? prisma.billingRequest.findMany({where:{applicantId:session.userId},include:{customer:{select:{brandName:true}},applicant:{select:{name:true}},manualItems:true,lines:{include:{reconciliation:{include:{contract:{select:{contractNo:true}}}}}},invoices:{where:{deletedAt:null},include:{domesticDocument:true},orderBy:{createdAt:'desc'}}},orderBy:{submittedAt:'desc'}}) : Promise.resolve([]),
+    prisma.paymentRequest.findMany({where:{applicantId:session.userId},include:{supplier:{select:{name:true}},items:{orderBy:{sortOrder:'asc'}}},orderBy:{createdAt:'desc'}}),
+    prisma.expenseClaim.findMany({where:{employeeId:session.userId},include:{items:{orderBy:{sortOrder:'asc'}}},orderBy:{createdAt:'desc'}}),
+  ]);
+  const visibleBillingIds = [...new Set([...billingRequests,...myBillingRequests].map((row) => row.id))];
+  const visiblePaymentIds = [...new Set([...paymentRequests,...myPaymentRequests].map((row) => row.id))];
+  const visibleExpenseIds = [...new Set([...expenseClaims,...myExpenseClaims].map((row) => row.id))];
   const historyScope = [{entityType:"BILLING_REQUEST",entityId:{in:visibleBillingIds}}, {entityType:"PAYMENT_REQUEST",entityId:{in:visiblePaymentIds}}, {entityType:"EXPENSE_CLAIM",entityId:{in:visibleExpenseIds}}];
   const [auditEvents, revisions] = await Promise.all([
     prisma.financeAuditLog.findMany({where:{OR:historyScope},include:{actor:{select:{name:true}}},orderBy:{createdAt:"asc"}}),
@@ -1061,16 +1067,7 @@ export default async function FinanceWorkbenchPage({
                     editable: true,
                   })),
                 ],
-                billingProgress: billingRequests
-                  .filter((row) =>
-                    session.role === "ADMIN" ||
-                    row.applicantId === session.userId ||
-                    approvalSteps.some((step) =>
-                      step.entityType === "BILLING_REQUEST" &&
-                      step.entityId === row.id &&
-                      step.assigneeId === session.userId,
-                    ),
-                  )
+                billingProgress: myBillingRequests
                   .map((row) => ({
                     id: row.id,
                     applicantId: row.applicantId,
@@ -1113,7 +1110,7 @@ export default async function FinanceWorkbenchPage({
                 reviewerOptions: financeUsers
                   .filter((user) => session.role === "ADMIN" || user.id !== session.userId)
                   .map((user) => ({ id: user.id, label: user.name, subtitle: user.email })),
-                paymentProgress: paymentRequests.map((row) => ({
+                paymentProgress: myPaymentRequests.map((row) => ({
                   id: row.id,
                   applicantId: row.applicantId,
                   requestNo: row.requestNo,
@@ -1125,12 +1122,16 @@ export default async function FinanceWorkbenchPage({
                   status: row.status,
                   rejectionReason: row.rejectionReason,
                   note: row.note,
-                  attachmentUrls: requestAttachments.filter(file => file.entityType === "PAYMENT_REQUEST" && file.entityId === row.id).map(file => file.fileUrl),
+                  attachmentUrls: requestAttachments.filter(file => file.entityType === "PAYMENT_REQUEST" && file.entityId === row.id && !parseStringList(row.paymentProofUrls).includes(file.fileUrl)).map(file => file.fileUrl),
+                  invoiceUrls: [...new Set(row.items.flatMap(item=>parseStringList(item.invoiceUrls)))],
+                  paymentProofUrls: parseStringList(row.paymentProofUrls),
+                  paidAt: row.paidAt?.toISOString(),
+                  transactionNo: row.transactionNo ?? undefined,
                   items: row.items.map(item => ({description:item.description,period:row.scheduledAt?.toISOString().slice(0,10)??"—",quantity:1,unitPrice:item.amount,amount:item.amount})),
                     steps: stepsFor("PAYMENT_REQUEST", row.id),
                     timeline: timelineFor("PAYMENT_REQUEST", row.id),
                 })),
-                expenseProgress: expenseClaims.map((row) => ({
+                expenseProgress: myExpenseClaims.map((row) => ({
                   id: row.id,
                   applicantId: row.employeeId,
                   requestNo: row.claimNo,
@@ -1142,7 +1143,10 @@ export default async function FinanceWorkbenchPage({
                   rejectionReason: row.rejectionReason,
                   note: row.note,
                   details: financePayeeDetails(row.payeeSnapshot),
-                  attachmentUrls: requestAttachments.filter(file => file.entityType === "EXPENSE_CLAIM" && file.entityId === row.id).map(file => file.fileUrl),
+                  attachmentUrls: requestAttachments.filter(file => file.entityType === "EXPENSE_CLAIM" && file.entityId === row.id && !parseStringList(row.paymentProofUrls).includes(file.fileUrl)).map(file => file.fileUrl),
+                  invoiceUrls: [...new Set(row.items.flatMap(item=>parseStringList(item.invoiceUrls)))],
+                  paymentProofUrls: parseStringList(row.paymentProofUrls),
+                  paidAt: row.paidAt?.toISOString(),
                   items: row.items.map(item => ({description:item.description,period:item.expenseDate.toISOString().slice(0,10),quantity:1,unitPrice:item.amount,amount:item.amount,remark:item.remark})),
                     steps: stepsFor("EXPENSE_CLAIM", row.id),
                     timeline: timelineFor("EXPENSE_CLAIM", row.id),

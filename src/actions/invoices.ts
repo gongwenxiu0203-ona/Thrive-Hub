@@ -302,7 +302,7 @@ async function refreshBillingRequestStatus(
     await tx.reminder.create({
       data: {
         title: `Invoice 已开具：${invoice?.invoiceNo ?? request.requestNo}`,
-        content: `你的开票申请 ${request.requestNo} 已完成。请在开票申请记录中查看并下载对应 Invoice。\n[[href:/finance/workbench?focusBillingRequest=${billingRequestId}]]`,
+        content: `你的开票申请 ${request.requestNo} 已完成。请在提交记录中查看并下载对应 Invoice 及申请附件。\n[[href:/finance/workbench?tab=flows&focusBillingRequest=${billingRequestId}]]`,
         remindDate: new Date(),
         type: "FINANCE_RESULT",
         targetId: request.applicantId,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { containsExactPaymentProof, findLegacyPaymentProof } from "../src/lib/financePaymentProof";
+import { containsExactPaymentProof, findLegacyPaymentProof, findLegacyFinanceItemAttachment } from "../src/lib/financePaymentProof";
 
 async function main() {
   const url = "/uploads/example.pdf";
@@ -18,6 +18,13 @@ async function main() {
   assert.deepEqual(await findLegacyPaymentProof(db, url), { entityType: "EXPENSE_CLAIM", entityId: "expense", uploadedById: "employee" });
   assert.equal(await findLegacyPaymentProof(db, "https://example.com/test-payment-proof.pdf"), null);
   assert.equal(await findLegacyPaymentProof(db, "/uploads/nested/file.pdf"), null);
+  let itemFiles=JSON.stringify([url]);
+  const items={paymentRequestItem:{findMany:async()=>[{invoiceUrls:itemFiles,paymentRequest:{id:'payment-item-parent',applicantId:'owner'}}]},expenseClaimItem:{findMany:async()=>[{invoiceUrls:JSON.stringify([url]),expenseClaim:{id:'expense-item-parent',employeeId:'employee'}}]}} as unknown as Parameters<typeof findLegacyFinanceItemAttachment>[0];
+  assert.deepEqual(await findLegacyFinanceItemAttachment(items,url),{entityType:'PAYMENT_REQUEST',entityId:'payment-item-parent',uploadedById:'owner'});
+  itemFiles=JSON.stringify([url+'.other']);
+  assert.deepEqual(await findLegacyFinanceItemAttachment(items,url),{entityType:'EXPENSE_CLAIM',entityId:'expense-item-parent',uploadedById:'employee'});
+  assert.equal(await findLegacyFinanceItemAttachment(items,'/uploads/../secret'),null);
+  assert.equal(await findLegacyFinanceItemAttachment(items,'https://example.com/file.pdf'),null);
   console.log("Payment proof exact JSON matching and legacy payment/expense fallback passed; no database writes.");
 }
 main();

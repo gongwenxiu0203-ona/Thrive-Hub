@@ -82,6 +82,9 @@ export type FinanceProgressRow = {
   attachmentUrls?: string[];
   items?: Array<{ description: string; period: string; quantity: number; unitPrice: number; amount: number; remark?: string | null; taxRate?: number | null; taxAmount?: number | null }>;
   paymentProofUrls?: string[];
+  invoiceUrls?: string[];
+  paidAt?: string | null;
+  transactionNo?: string | null;
   documents?: Array<{
     id: string;
     label: string;
@@ -181,6 +184,14 @@ export function FinanceFlowHub({
   }, [editId, editType]);
   const focusedBillingRequestId = searchParams.get("focusBillingRequest");
   const [module, setModule] = useState<Module>(focusedBillingRequestId ? "BILLING" : searchParams.get("focusPaymentRequest") ? "PAYMENT" : searchParams.get("focusExpenseClaim") ? "EXPENSE" : "HOME");
+  const focusPaymentId = searchParams.get("focusPaymentRequest");
+  const focusExpenseId = searchParams.get("focusExpenseClaim");
+  useEffect(() => {
+    if (editId) return;
+    if (focusedBillingRequestId) setModule("BILLING");
+    else if (focusPaymentId) setModule("PAYMENT");
+    else if (focusExpenseId) setModule("EXPENSE");
+  }, [editId, focusedBillingRequestId, focusPaymentId, focusExpenseId]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [submitFailed, setSubmitFailed] = useState(false);
@@ -1919,6 +1930,14 @@ function monthOptions(): string[] {
   });
 }
 
+function RequestDownloads({row}:{row:FinanceProgressRow}) {
+  const groups = [["申请附件",row.attachmentUrls],["发票附件",row.invoiceUrls],["付款凭证",row.paymentProofUrls]] as const;
+  return <div className="mt-3 space-y-3">{groups.map(([label,urls]) => {
+    const safe=[...new Set(urls??[])].filter(url=>/^\/uploads\/[^/]+$/.test(url)||/^https:\/\//i.test(url));
+    return safe.length ? <div key={label} className="space-y-1 text-xs"><p className="font-medium text-slate-700">{label}</p>{safe.map((url,index)=><a key={url} href={url} target="_blank" rel="noopener noreferrer" download className="block break-all text-brand-700 underline">下载{label} {index+1}</a>)}</div> : null;
+  })}</div>;
+}
+
 function ProgressTable({
   rows,
   kind,
@@ -1937,8 +1956,9 @@ function ProgressTable({
   useEffect(() => {
     if (!focusId) return;
     setExpandedId(focusId);
-    window.setTimeout(() => document.getElementById(`billing-review-${focusId}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 100);
-  }, [focusId]);
+    const timer=window.setTimeout(() => document.getElementById(`finance-request-${kind}-${focusId}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 100);
+    return () => window.clearTimeout(timer);
+  }, [focusId,kind]);
   async function decide(id: string, action: "APPROVE" | "REJECT") {
     const comment =
       action === "REJECT"
@@ -1988,7 +2008,7 @@ function ProgressTable({
           <tbody className="divide-y divide-slate-100">
             {rows.map((row) => (
               <Fragment key={row.id}>
-              <tr id={kind === "BILLING_REQUEST" ? `billing-review-${row.id}` : undefined} className={focusId === row.id ? "bg-cyan-50/70" : undefined}>
+              <tr id={`finance-request-${kind}-${row.id}`} className={focusId === row.id ? "bg-cyan-50/70" : undefined}>
                 <td className="py-3 font-medium text-slate-900">
                   {row.requestNo}
                 </td>
@@ -2029,10 +2049,10 @@ function ProgressTable({
                       {document.label}
                     </a>
                   ))}
-                  {(kind === "BILLING_REQUEST" || Boolean(row.details?.length)) && <button type="button" className="ml-3 font-medium text-brand-700 hover:underline" onClick={() => setExpandedId(expandedId === row.id ? null : row.id)}>{expandedId === row.id ? "收起详情" : "查看详情"}</button>}
+                  <button type="button" className="ml-3 font-medium text-brand-700 hover:underline" onClick={() => setExpandedId(expandedId === row.id ? null : row.id)}>{expandedId === row.id ? "收起详情" : "查看详情与附件"}</button>
                 </td>
               </tr>
-{expandedId === row.id && kind !== "BILLING_REQUEST" && Boolean(row.details?.length) && <tr><td colSpan={5} className="bg-slate-50/70 p-4"><dl className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2 xl:grid-cols-3">{row.details?.map((item) => <div key={item.label} className="min-w-0"><dt className="text-xs text-slate-600">{item.label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{item.value}</dd></div>)}</dl><FinanceRequestTimeline events={row.timeline} /></td></tr>}
+{expandedId === row.id && kind !== "BILLING_REQUEST" && <tr><td colSpan={5} className="bg-slate-50/70 p-4"><dl className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2 xl:grid-cols-3">{row.details?.map((item) => <div key={item.label} className="min-w-0"><dt className="text-xs text-slate-600">{item.label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{item.value}</dd></div>)}<div><dt>付款日期</dt><dd>{row.paidAt ? new Date(row.paidAt).toLocaleDateString("zh-CN") : "—"}</dd></div><div><dt>交易流水号</dt><dd>{row.transactionNo || "—"}</dd></div></dl>{row.note && <p className="mt-3 whitespace-pre-wrap text-sm">备注：{row.note}</p>}<RequestDownloads row={row}/><FinanceRequestTimeline events={row.timeline} /></td></tr>}
               {expandedId === row.id && kind === "BILLING_REQUEST" && (
                 <tr><td colSpan={5} className="bg-slate-50/70 p-4">
                   <div className="grid gap-3 text-xs text-slate-600 md:grid-cols-3">

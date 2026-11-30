@@ -373,7 +373,7 @@ export async function decideFinanceRequest(entityType: "BILLING_REQUEST" | "PAYM
         const changed = entityType === "PAYMENT_REQUEST" ? await tx.paymentRequest.updateMany({ where: expected, data: { status: "PAID", paidById: session.userId, paidAt, transactionNo, paymentProofUrls: JSON.stringify(proofUrls) } }) : await tx.expenseClaim.updateMany({ where: expected, data: { status: "PAID", paidAt, paymentProofUrls: JSON.stringify(proofUrls) } });
         if (changed.count !== 1) throw new Error("申请状态已变化，付款未写入。");
         await tx.financeAttachment.createMany({ data: proofUrls.map(fileUrl => ({ entityType, entityId: id, attachmentType: "PAYMENT_PROOF", fileUrl, uploadedById: session.userId })) });
-        await tx.reminder.create({ data: { title: "付款已完成", content: `你的${entityType === "PAYMENT_REQUEST" ? "付款申请" : "费用报销"}已付款，可在财务工作台下载付款凭证。\n[[href:/finance/workbench?mainTab=PAYMENT&focusRequest=${id}]]`, remindDate: now, type: "FINANCE_RESULT", targetId: entity.applicantId, createdById: session.userId } });
+        await tx.reminder.create({ data: { title: entityType === "PAYMENT_REQUEST" ? "付款已完成" : "报销已完成", content: `你的${entityType === "PAYMENT_REQUEST" ? "付款申请" : "费用报销"}已付款，可在提交记录中查看并下载申请附件及付款凭证。\n[[href:/finance/workbench?tab=flows&${entityType === "PAYMENT_REQUEST" ? "focusPaymentRequest" : "focusExpenseClaim"}=${id}]]`, remindDate: now, type: "FINANCE_RESULT", targetId: entity.applicantId, createdById: session.userId } });
         await recordFinanceEvent(tx,entityType,id,session.userId,'PAID',comment,entity.status,'PAID');
       }
     });
