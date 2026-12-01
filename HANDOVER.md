@@ -1,5 +1,11 @@
 # Thrive Hub Handover
 
+## 2026-12-01 应收提醒设置反向代理来源校验修复（本地未发布）
+
+- 生产保存/发送测试返回“请求来源无效”：旧逻辑将浏览器HTTPS Origin与代理内部request.url直接比较。PUT/POST改为精确比较NEXT_PUBLIC_APP_URL的origin，不信任Host或转发头；生产配置缺失/无效返回503，缺失/错误Origin仍403。仅非生产未配置时回退request.url。
+- 管理员路由回归已覆盖公网HTTPS到内部HTTP代理下保存/测试成功、恶意转发头不能放行、缺失Origin拒绝、生产配置缺失/无效/带凭据拒绝、本地开发回退；无真实通知或数据库修改。本轮尚未commit/push/部署。
+- 用户已授权提交推送并手动部署。本轮完整npm run build通过（88/88页、exit0），没有新增Schema或迁移；只提交接口、专项回归测试和交接记录三个文件。生产由用户手动拉取、先停止PM2再构建重启；不重复安装周提醒cron。
+
 ## 2026-12-01 每周应收跟进与业务通知摘要（待用户手动部署）
 
 - 用户已确认新增数据库结构：WeeklyReceivableSetting、WeeklyReceivableRun 两表及防重索引，迁移 20261201090000_weekly_receivable_reminders 仅 CREATE，无删除/重建历史表。
