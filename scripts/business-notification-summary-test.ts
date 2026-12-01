@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import {notificationSummaryMarker,readNotificationSummary,businessNotificationText,assertManualReminder} from '../src/lib/businessNotificationSummary';
+async function main(){
+ const content=notificationSummaryMarker({subject:'Fixture customer',time:'2026-12-04',action:'跟进收款',lines:Array.from({length:1000},(_,i)=>`客户${i} USD ${i}`)});
+ const summary=readNotificationSummary(content)!;assert.ok(summary.includes('客户999'));assert.ok(summary.includes('跟进收款'));
+ const db={} as Parameters<typeof businessNotificationText>[0];
+ const untrusted=await businessNotificationText(db,{type:'FOLLOWUP',title:'任务提醒',createdAt:new Date(),content:notificationSummaryMarker({subject:'bank-account-secret'})});assert.ok(!untrusted.includes('bank-account-secret'));
+ assert.equal(readNotificationSummary('账号123456\n银行secret'),null);
+ assert.throws(()=>assertManualReminder('RECEIVABLE_WEEKLY','伪造周报'));
+ assert.throws(()=>assertManualReminder('FOLLOWUP','[[href:/finance?focusRequest=secret]]'));
+ assert.throws(()=>assertManualReminder('FOLLOWUP',content));
+ assert.doesNotThrow(()=>assertManualReminder('FOLLOWUP','普通提醒'));
+ const weeklyDb={weeklyReceivableRun:{findFirst:async()=>null}} as unknown as typeof db;
+ const fakeWeekly=await businessNotificationText(weeklyDb,{id:'manual',targetId:'user',type:'RECEIVABLE_WEEKLY',title:'提醒',createdAt:new Date(),content});
+ assert.ok(!fakeWeekly.includes('客户999'));
+ const trustedDb={weeklyReceivableRun:{findFirst:async()=>({snapshot:JSON.stringify({lines:['可信客户 USD 50']})})}} as unknown as typeof db;
+ assert.ok((await businessNotificationText(trustedDb,{id:'real',targetId:'user',type:'RECEIVABLE_WEEKLY',title:'提醒',createdAt:new Date(),content})).includes('可信客户'));
+ const deniedDb={billingRequest:{findUnique:async()=>({id:'secret',applicantId:'other',customer:{brandName:'机密客户'},requestedAmount:20,currency:'USD'})},user:{findUnique:async()=>({role:'GUEST',status:'APPROVED'})},financeApprovalStep:{findFirst:async()=>null}} as unknown as typeof db;
+ const denied=await businessNotificationText(deniedDb,{id:'r',targetId:'attacker',title:'提醒',createdAt:new Date(),content:'[[href:/finance?focusBillingRequest=secret]]'});
+ assert.ok(!denied.includes('机密客户'));
+ console.log('PASS safe summary whitelist, no raw content leakage, all 1000 customer rows preserved');
+}main();

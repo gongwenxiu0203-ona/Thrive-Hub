@@ -1,5 +1,6 @@
 "use server";
 
+import { assertManualReminder, isSystemReminder } from '@/lib/businessNotificationSummary';
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/session";
@@ -17,6 +18,7 @@ export async function createReminder(fd: FormData) {
   if (!title) throw new Error("提醒标题为必填项");
   if (!remindDate) throw new Error("提醒日期为必填项");
 
+  assertManualReminder(str(fd, "type") || "FOLLOWUP", str(fd, "content"));
   await prisma.reminder.create({
     data: {
       title,
@@ -40,9 +42,11 @@ export async function updateReminder(id: string, fd: FormData) {
 
   const existing = await prisma.reminder.findFirst({
     where: { id, deletedAt: null },
-    select: { id: true },
+    select: { id: true, type: true, content: true },
   });
   if (!existing) throw new Error("提醒不存在或无权修改");
+  if(isSystemReminder(existing.type,existing.content)) throw new Error("系统业务提醒为只读，请前往对应业务页面处理");
+  assertManualReminder(str(fd, "type") || "FOLLOWUP", str(fd, "content"));
   await prisma.reminder.update({
     where: { id: existing.id },
     data: {

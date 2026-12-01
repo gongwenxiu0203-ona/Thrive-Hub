@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 const API = "https://open.feishu.cn/open-apis";
 export function notificationConfig() {
   const appId = process.env.FEISHU_NOTIFY_APP_ID?.trim();
@@ -36,15 +37,19 @@ async function tenantToken() {
   cached = { key, token: data.tenant_access_token, expires: Date.now() + Math.max(60, data.expire || 3600) * 1000 };
   return cached.token;
 }
-export async function sendFeishuNotification(openId: string, title: string, url: string, uuid: string): Promise<string> {
+export async function sendFeishuNotification(openId: string, title: string, url: string, uuid: string, summaryText?:string): Promise<string> {
   const config = notificationConfig();
   const target = new URL(url);
   if (target.origin !== config.baseUrl || target.username || target.password) throw new Error("通知链接无效");
+  const chunks:string[]=[];let chunk='';for(const char of (summaryText||title)){if(Buffer.byteLength(chunk+char,'utf8')>6000){chunks.push(chunk);chunk='';}chunk+=char;}if(chunk)chunks.push(chunk);
+  let lastMessageId='';
+  for(let index=0;index<chunks.length;index++){
   const data = await feishuRequest<{ data?: { message_id?: string } }>("/im/v1/messages?receive_id_type=open_id", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tenantToken()}` },
-    body: JSON.stringify({ receive_id: openId, msg_type: "post", uuid,
-      content: JSON.stringify({ zh_cn: { title: title.slice(0, 200), content: [[{ tag: "text", text: "你有一条网站通知，请登录查看详情。" }], [{ tag: "a", text: "查看详情", href: target.href }]] } }) }),
+    body: JSON.stringify({ receive_id: openId, msg_type: "post", uuid:chunks.length===1?uuid:createHash('sha256').update(`${uuid}:${index}`).digest('hex').slice(0,40),
+      content: JSON.stringify({ zh_cn: { title: `${title}${chunks.length>1?` (${index+1}/${chunks.length})`:''}`.slice(0, 200), content: [[{tag:"text",text:chunks[index]}], [{ tag: "a", text: "查看详情", href: target.href }]] } }) }),
   });
   if (!data.data?.message_id) throw new Error("飞书未返回消息编号");
-  return data.data.message_id;
+  lastMessageId=data.data.message_id;
+  }return lastMessageId;
 }

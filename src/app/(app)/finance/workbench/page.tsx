@@ -114,6 +114,8 @@ export default async function FinanceWorkbenchPage({
     arPage?: string;
     arPageSize?: string;
     arMonth?: string;
+    arCustomer?: string;
+    arScope?: string;
   }>;
 }) {
   const session = await requireSession();
@@ -293,11 +295,18 @@ export default async function FinanceWorkbenchPage({
     : undefined;
   const requestedArPage = positiveInteger(params.arPage, 1, Number.MAX_SAFE_INTEGER);
   const arPageSize = positiveInteger(params.arPageSize, 50, BILLING_PAGE_SIZE_MAX);
+  const arScope = params.arScope === "mine" ? "mine" : "all";
+  const arCustomer = params.arCustomer?.trim() || "";
   const receivableWhere: Prisma.AccountsReceivableWhereInput = {
     status: arStatus === "paid"
       ? "PAID"
       : { in: ["NOT_DUE", "PARTIAL", "OVERDUE"] },
     invoices: { some: { deletedAt: null, status: "ISSUED" } },
+    ...(arCustomer ? { customerId: arCustomer } : {}),
+    ...(arScope === "mine" ? { invoices: {
+      some: { deletedAt: null, status: "ISSUED", billingRequest: { applicantId: session.userId } },
+      none: { deletedAt: null, status: "ISSUED", OR: [{ billingRequestId: null }, { billingRequest: { applicantId: { not: session.userId } } }] },
+    } } : {}),
     ...(arMonthStart && arMonthEnd
       ? { dueDate: { gte: arMonthStart, lt: arMonthEnd } }
       : {}),
@@ -723,6 +732,8 @@ export default async function FinanceWorkbenchPage({
             }}
             billingStatusCounts={billingStatusCounts}
             receivablePagination={{
+              scope: arScope,
+              customerId: arCustomer,
               status: arStatus,
               page: arPage,
               pageSize: arPageSize,

@@ -2,9 +2,10 @@ import type { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { isStaff } from './dataScope';
 import { feishuDeliveryUuid, feishuReminderUrl, feishuRetryDelay } from './feishuNotificationRules';
+import { businessNotificationText } from './businessNotificationSummary';
 
 export type FeishuWorkerConfig = { appId: string; tenantKey: string; baseUrl: string };
-type Sender = (openId: string, title: string, url: string, uuid: string) => Promise<string>;
+type Sender = (openId: string, title: string, url: string, uuid: string, summaryText?:string) => Promise<string>;
 const MAX_ATTEMPTS = 5;
 const LEASE_MS = 90_000;
 
@@ -44,7 +45,7 @@ export async function runFeishuNotificationWorker(db: PrismaClient, config: Feis
       counts.cancelled++;continue;
     }
     try {
-      const messageId=await send(binding.openId,reminder.title.slice(0,160),feishuReminderUrl(config.baseUrl,reminder.content),feishuDeliveryUuid(job.id));
+      const messageId=await send(binding.openId,reminder.title.slice(0,160),feishuReminderUrl(config.baseUrl,reminder.content),feishuDeliveryUuid(job.id),await businessNotificationText(db,reminder));
       // A pause/unbind may have cancelled the job while the HTTP call was in flight.
       await db.feishuNotificationDelivery.updateMany({where:owned,data:{status:'SENT',sentAt:new Date(),messageId,lastError:null,leaseToken:null,leaseUntil:null}});
       counts.sent++;

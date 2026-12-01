@@ -26,9 +26,11 @@ const REMINDER_TYPE_HREF: Record<string, string> = {
 
 function reminderNavigation(type: string, content?: string | null) {
   const match = content?.match(/\[\[href:(\/[^\]\s]+)\]\]/);
+  const links = Array.from((content ?? '').matchAll(/([^\n]*)\[\[href:(\/[^\]\s]+)\]\]/g)).filter(row=>row[2]!==match?.[1]&&!row[2].startsWith('//')).map(row=>({href:row[2],label:row[1].trim()||'查看明细'}));
   return {
+    links,
     href: match?.[1] ?? REMINDER_TYPE_HREF[type] ?? "/tasks",
-    content: content?.replace(/\s*\[\[href:\/[^\]\s]+\]\]\s*/, "").trim(),
+    content: content?.replace(/\[\[href:\/[^\]\s]+\]\]/g, "").trim(),
   };
 }
 
@@ -92,8 +94,9 @@ export function ReminderItem({
           )}
         </div>
         {navigation.content && (
-          <p className="mt-1 text-sm text-slate-500">{navigation.content}</p>
+          <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{navigation.content}</p>
         )}
+        {navigation.links.length>0&&<div className="mt-2 flex flex-wrap gap-3 text-sm">{navigation.links.map(link=><Link key={link.href} href={link.href} className="text-brand-700 underline">{link.label}</Link>)}</div>}
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
           <span>提醒日期：{formatDate(reminder.remindDate)}</span>
           {dleft != null && (

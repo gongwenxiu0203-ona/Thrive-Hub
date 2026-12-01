@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { ReceivableReminderSettings } from "./ReceivableReminderSettings";
 type Policy = { entityType: string; reviewRequired: boolean; defaultReviewerId: string; defaultProcessorId: string; version: number };
 type Account = { id: string; name: string; email: string };
 const labels: Record<string, string> = { BILLING_REQUEST: "开票申请（国内发票 / Invoice）", PAYMENT_REQUEST: "付款申请", EXPENSE_CLAIM: "费用报销" };
@@ -45,5 +46,6 @@ export function FinanceApprovalSettingsPanel({ canManage }: { canManage: boolean
     </fieldset>)}
     <p className="text-xs text-slate-600">经办人分配不会授予财务权限；停用或移除默认账号后，需在这里更新配置。</p>
     <div className="flex justify-end"><button className="btn-primary" disabled={!canManage || loading || saving || policies.length !== 3} onClick={save}>{saving ? "保存中…" : "保存审批配置"}</button></div>
+    <ReceivableReminderSettings canManage={canManage}/>
   </section>;
 }

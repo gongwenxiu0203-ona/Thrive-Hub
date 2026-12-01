@@ -63,6 +63,7 @@ export function ReminderFormModal({
     });
   }
 
+  if(reminder && (!['FOLLOWUP','MEETING','DELIVERY','STATUS_CHECK'].includes(reminder.type)||/\[\[(?:href|summary):/i.test(reminder.content||''))) return null;
   return (
     <>
       {trigger === "button" ? (
@@ -120,7 +121,7 @@ export function ReminderFormModal({
                 className="input"
                 defaultValue={reminder?.type ?? "FOLLOWUP"}
               >
-                {Object.entries(REMINDER_TYPE_LABELS).map(([k, v]) => (
+                {Object.entries(REMINDER_TYPE_LABELS).filter(([key])=>['FOLLOWUP','MEETING','DELIVERY','STATUS_CHECK'].includes(key)).map(([k, v]) => (
                   <option key={k} value={k}>
                     {v}
                   </option>

@@ -1,5 +1,6 @@
 ﻿import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/session";
+import { businessNotificationText } from "@/lib/businessNotificationSummary";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { FilterBar, SearchFilter } from "@/components/ui/Filters";
@@ -44,10 +45,10 @@ export default async function RemindersPage({
       ? { targetId: session.userId, deletedAt: null }
       : { deletedAt: null };
 
-  const [allReminders, users, unreadCount] = await Promise.all([
+  const [rawReminders, users, unreadCount] = await Promise.all([
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     prisma.reminder.findMany({
-      where: baseWhere as any,
+      where: { ...baseWhere, OR: [{ type: { not: 'RECEIVABLE_WEEKLY' } }, { targetId: session.userId }] } as any,
       // Message chronology is based on when it was created, not its scheduled reminder date or read state.
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       include: { target: true, createdBy: true },
@@ -59,6 +60,13 @@ export default async function RemindersPage({
     prisma.reminder.count({ where: { targetId: session.userId, isRead: false, deletedAt: null } as any }),
   ]);
 
+  const allReminders = await Promise.all(rawReminders.map(async r => {
+    if (!r.content?.includes('[[href:')) return r;
+    const original = (r.content ?? '').replace(/\[\[summary:[\s\S]*?\]\]/g,'').trim();
+    if(r.targetId !== session.userId || r.type === 'RECEIVABLE_WEEKLY') return {...r,content:original};
+    const summary = await businessNotificationText(prisma,r);
+    return {...r,content:r.type==='RECEIVABLE_WEEKLY'?original:`${summary}\n\n${original}`};
+  }));
   const reminders = allReminders.filter((r) => {
     if (typeFilter.length && !typeFilter.includes(r.type)) return false;
     if (readFilter.length) {

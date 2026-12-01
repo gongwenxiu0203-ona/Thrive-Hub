@@ -141,6 +141,8 @@ type BillingPagination = {
   reviewerId: string;
 };
 type ReceivablePagination = {
+  scope: "all" | "mine";
+  customerId: string;
   status: "open" | "paid";
   page: number;
   pageSize: number;
@@ -787,7 +789,7 @@ export function FinanceWorkbenchClient({
           <section className="card overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-100 p-5">
               <div>
-                <h2 className="font-semibold text-slate-900">应收账款汇总</h2>
+                <h2 id="receivables" className="scroll-mt-20 font-semibold text-slate-900">应收账款汇总</h2>
                 <p className="mt-1 text-xs text-slate-500">
                   {receivablePagination.status === "paid"
                     ? "足额到账的应收移入已收款历史，记录和核销关系不会删除。"
@@ -799,6 +801,8 @@ export function FinanceWorkbenchClient({
                   <button type="button" className={`rounded px-3 py-1.5 text-xs font-medium ${receivablePagination.status === "open" ? "bg-white text-brand-700" : "text-slate-600"}`} onClick={() => updateQuery({ arStatus: "open" }, "receivable")}>待收款</button>
                   <button type="button" className={`rounded px-3 py-1.5 text-xs font-medium ${receivablePagination.status === "paid" ? "bg-white text-brand-700" : "text-slate-600"}`} onClick={() => updateQuery({ arStatus: "paid" }, "receivable")}>已收款历史</button>
                 </div>
+                <select aria-label="应收记录范围" className="input w-40" value={receivablePagination.scope} onChange={event=>updateQuery({ arScope:event.target.value },"receivable")}><option value="all">全部应收</option><option value="mine">我提交的Invoice</option></select>
+                {receivablePagination.customerId && <button type="button" className="btn-secondary" onClick={()=>updateQuery({arCustomer:null},"receivable")}>清除客户筛选</button>}
                 <label className="block min-w-40">
                   <span className="mb-1 block text-xs font-medium text-slate-600">
                     应收月份

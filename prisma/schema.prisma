@@ -1563,6 +1563,27 @@ model ClientRevenueSnapshot {
 }
 
 // 应收账款（独立建模，不复用 Settlement —— Settlement 是对账后的结算跟踪）
+model WeeklyReceivableSetting {
+  id String @id @default("default")
+  enabled Boolean @default(true)
+  managerIds String @default("[]")
+  scheduleTime String @default("09:00")
+  version Int @default(1)
+  updatedById String?
+  updatedAt DateTime @updatedAt
+}
+
+model WeeklyReceivableRun {
+  id String @id @default(cuid())
+  weekKey String
+  recipientId String
+  scope String
+  snapshot String
+  reminderId String?
+  createdAt DateTime @default(now())
+  @@unique([weekKey, recipientId])
+}
+
 model AccountsReceivable {
   id                 String    @id @default(cuid())
   customerId         String?

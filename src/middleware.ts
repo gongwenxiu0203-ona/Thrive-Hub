@@ -17,6 +17,7 @@ const PUBLIC_PREFIXES = [
   "/api/auth",
   // Machine-to-machine endpoint: the route itself requires RECEIVABLE_CRON_SECRET.
   "/api/cron/receivable-tasks",
+  "/api/cron/weekly-receivables",
   // Machine-to-machine endpoint: the route itself requires PROJECT_DISCOUNT_CRON_SECRET.
   "/api/cron/project-discount-reminders",
   // Machine-to-machine endpoint: requires its independent FEISHU_NOTIFY_CRON_SECRET.
