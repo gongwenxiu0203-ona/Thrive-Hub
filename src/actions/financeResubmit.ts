@@ -1,4 +1,6 @@
 "use server";
+import {assertPaymentAccountEligible} from '@/lib/paymentAccountRules';
+import {validatedInvoiceReceivingNote} from '@/lib/billingReceivingAccount';
 
 import { Prisma } from '@prisma/client';
 import { revalidatePath } from 'next/cache';
@@ -175,6 +177,7 @@ export async function resubmitManualBillingRequest(id:string,input:BillingInput)
     let applicantNote=input.note?.trim()||null;
     if(input.documentType==='DOMESTIC'){const meta=domesticMetadata(input.note);if(!['NORMAL','SPECIAL','VAT_ORDINARY','VAT_SPECIAL'].includes(meta.invoiceKind||''))throw new Error('请选择普票或专票。');const details=await resolveDomesticBillingDetails(tx,input.note,input.customerId,true);if(!details)throw new Error('开票资料不存在或已停用，请重新选择。');applicantNote='DOMESTIC_META:'+JSON.stringify({profileId:meta.profileId,invoiceKind:meta.invoiceKind,snapshot:{...details,source:'SNAPSHOT'}});}
     await replaceAttachments(tx,'BILLING_REQUEST',id,userId,input.attachmentUrls);
+    if(input.documentType==='INVOICE')applicantNote=await validatedInvoiceReceivingNote(tx,input.note,input.contractId,items[0].currency);
     await tx.billingRequest.update({where:{id},data:{customerId:input.customerId,contractId:input.contractId||null,legalEntityKey:customer.brandName,documentType:input.documentType,currency:items[0].currency,requestedAmount:round(items.reduce((s,i)=>s+i.amount,0)),applicantNote,rejectionReason:null,acceptedById:null,acceptedAt:null,completedAt:null,submittedAt:new Date(),manualItems:{deleteMany:{},create:items}}});
   });
 }
@@ -194,7 +197,7 @@ export async function resubmitReconciliationBillingRequest(id:string,input:{note
 export async function resubmitSupplierPaymentRequest(id:string,input:PaymentInput){
   return resubmit('PAYMENT_REQUEST',id,input.reviewerId,async(tx,userId)=>{
     const amount=round(Number(input.amount));const curr=currency(input.currency);if(!input.supplierName.trim()||!input.accountName.trim()||!input.reason.trim()||!Number.isFinite(amount)||amount<=0)throw new Error('请填写完整收款对象、付款事由和有效金额。');
-    const payer=input.payerAccountProfileId?await tx.financeAccountProfile.findFirst({where:{id:input.payerAccountProfileId,status:'ACTIVE',accountType:{in:['COMPANY_PAYER','COMPANY_BANK']}}}):null;if(!payer)throw new Error('付款账户不存在或已停用，请重新选择。');
+    const payer=input.payerAccountProfileId?await tx.financeAccountProfile.findFirst({where:{id:input.payerAccountProfileId}}):null;if(!payer)throw new Error('付款账户不存在，请重新选择。');assertPaymentAccountEligible(payer,{currency:curr,payerEntity:input.payerEntity});
     const mode=input.payeeMode??(input.payeeAccountProfileId?'PROFILE':'NONE');if(!['PROFILE','NONE','PAYONEER'].includes(mode)||(mode!=='PROFILE'&&input.payeeAccountProfileId))throw new Error('收款方式无效。');
     const payee=mode==='PROFILE'&&input.payeeAccountProfileId?await tx.financeAccountProfile.findFirst({where:{id:input.payeeAccountProfileId,status:'ACTIVE'}}):null;if(mode==='PROFILE'&&!payee)throw new Error('收款账户不存在或已停用，请重新选择。');
     const requestType=input.supplierType.toUpperCase();if(!['SUPPLIER','CHANNEL','AFFILIATE','REIMBURSEMENT','OTHER'].includes(requestType))throw new Error('付款类别无效。');if(payee&&!isPayeeCategoryAllowed(requestType,payee.accountType))throw new Error('收款账户分类与付款分类不匹配。');
@@ -207,7 +210,7 @@ export async function resubmitSupplierPaymentRequest(id:string,input:PaymentInpu
     const items=rows.map((item,sortOrder)=>{const value=round(Number(item.amount));const itemCurrency=currency(item.currency||curr);if(!item.description.trim()||!Number.isFinite(value)||value<=0||itemCurrency!==curr)throw new Error('每条付款明细须填写说明、正数金额，且币种须与申请一致。');return {description:text(item.description),amount:value,currency:itemCurrency,invoiceUrls:JSON.stringify(normalizeFinanceUrls(item.invoiceUrls)),sortOrder};});
     if(Math.abs(round(items.reduce((sum,i)=>sum+i.amount,0))-amount)>0.001)throw new Error('付款明细合计必须等于申请总额；多明细申请变更金额请逐条编辑明细。');
     const invoiceUrls=items.flatMap(i=>JSON.parse(i.invoiceUrls) as string[]);await replaceAttachments(tx,'PAYMENT_REQUEST',id,userId,input.attachmentUrls,invoiceUrls);
-    await tx.paymentRequest.update({where:{id},data:{supplierId:supplier.id,requestType,payerEntity:payer.legalEntity,payerAccountKey:payer.payerAccountKey??payer.id,payeeSnapshot:JSON.stringify(snapshot),reason:text(input.reason),currency:curr,amount,scheduledAt:input.scheduledAt?date(input.scheduledAt):null,relatedInvoiceId:input.relatedInvoiceId||null,relatedReceiptId:input.relatedReceiptId||null,note:input.note?.trim()||null,rejectionReason:null,approvedById:null,approvedAt:null,items:{deleteMany:{},create:items}}});
+    await tx.paymentRequest.update({where:{id},data:{supplierId:supplier.id,requestType,payerEntity:payer.legalEntity,originalPayerSnapshot:JSON.stringify(payer),actualPayerSnapshot:'{}',returnedAmount:0,payerAccountKey:payer.payerAccountKey??payer.id,payeeSnapshot:JSON.stringify(snapshot),reason:text(input.reason),currency:curr,amount,scheduledAt:input.scheduledAt?date(input.scheduledAt):null,relatedInvoiceId:input.relatedInvoiceId||null,relatedReceiptId:input.relatedReceiptId||null,note:input.note?.trim()||null,rejectionReason:null,approvedById:null,approvedAt:null,items:{deleteMany:{},create:items}}});
   });
 }
 

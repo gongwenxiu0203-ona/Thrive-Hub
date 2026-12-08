@@ -1,9 +1,11 @@
 "use client";
+import { PaymentAccountSelector, PaymentAccountDetails, type AccountDetail } from "@/components/finance/PaymentAccountSelector";
+import { PaymentLifecyclePanel, type FinanceObjectOption } from "./FinanceFlowHub";
 
 import Link from "next/link";
 import { withdrawFinanceRequest } from "@/actions/financeResubmit";
 import { OperationPermissionNotice } from "@/components/OperationPermissionNotice";
-import { Fragment, useState, useTransition } from "react";
+import { Fragment, useEffect, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   acceptBillingRequest,
@@ -103,6 +105,11 @@ type PayableExceptionRow = {
   createdAt: string;
 };
 type OutgoingRow = {
+  payerEntityKey?: string | null; originalPayerDetails?: AccountDetail[]; actualPayerDetails?: AccountDetail[];
+  originalPayerLabel?: string; actualPayerLabel?: string; proofHistory?: Array<{url:string;label:string;state:string}>;
+  payerEntity?: string;
+  paidAt?: string | null;
+  version?: number; returnedAmount?: number; paymentExceptions?: Array<{id:string;type:string;status:string;amount:number;reason:string;submittedById?:string}>;
   timeline?: FinanceTimelineEvent[];
   id: string;
   requestNo: string;
@@ -220,6 +227,8 @@ export function FinanceWorkbenchClient({
   payableExceptions,
   outgoingRequests = [],
   reviewerOptions = [],
+  payerAccounts = [],
+  canManagePayment = false,
 }: {
   currentUserId: string;
   canViewBilling: boolean;
@@ -239,6 +248,8 @@ export function FinanceWorkbenchClient({
   payableExceptions: PayableExceptionRow[];
   outgoingRequests?: OutgoingRow[];
   reviewerOptions?: Array<{ id: string; label: string; email: string }>;
+  payerAccounts?: FinanceObjectOption[];
+  canManagePayment?: boolean;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -286,6 +297,9 @@ export function FinanceWorkbenchClient({
     router.push(`?${next.toString()}`);
   }
   const [paymentError, setPaymentError] = useState("");
+  const [actualPayerAccountId,setActualPayerAccountId]=useState("");
+  const [accountCorrectionReason,setAccountCorrectionReason]=useState("");
+  useEffect(()=>{setActualPayerAccountId("");setAccountCorrectionReason("");},[paying?.id]);
   const [paymentForm, setPaymentForm] = useState({ paidAt: new Date().toISOString().slice(0, 10), transactionNo: "", proofUrls: "", comment: "" });
   const [outgoingFilter, setOutgoingFilter] = useState<
     "ALL" | OutgoingRow["category"] | "EXPENSE"
@@ -404,7 +418,7 @@ export function FinanceWorkbenchClient({
     startTransition(async () => {
       try {
         const result = await decideFinanceRequest(paying.kind === "PAYMENT" ? "PAYMENT_REQUEST" : "EXPENSE_CLAIM", paying.id, "PAID", {
-          paidAt: paymentForm.paidAt, transactionNo: paymentForm.transactionNo, proofUrls, comment: paymentForm.comment,
+          actualPayerAccountId: actualPayerAccountId || undefined, accountCorrectionReason, paidAt: paymentForm.paidAt, transactionNo: paymentForm.transactionNo, proofUrls, comment: paymentForm.comment,
         });
         if (!result.ok) setPaymentError(result.error ?? "付款登记失败，请重试。");
         else { setPaying(null); router.refresh(); }
@@ -1133,9 +1147,9 @@ export function FinanceWorkbenchClient({
                       <td className="text-right">
                         {money(row.amount, row.currency)}
                       </td>
-<td className="px-3 text-right"><div className="flex flex-wrap justify-end gap-x-3 gap-y-1">{row.status === "SUBMITTED" && row.approvalStatus === "PENDING" && row.applicantId === currentUserId && <button type="button" className="mr-3 font-medium text-brand-700" disabled={pending} onClick={() => withdrawForEdit(row.kind === "PAYMENT" ? "PAYMENT_REQUEST" : "EXPENSE_CLAIM", row.id)}>撤回修改</button>}{["REJECTED", "WITHDRAWN"].includes(row.status) && row.applicantId === currentUserId && <Link className="font-medium text-brand-700 hover:underline" href={`/finance/workbench?editRequestType=${row.kind === "PAYMENT" ? "PAYMENT_REQUEST" : "EXPENSE_CLAIM"}&editRequestId=${encodeURIComponent(row.id)}`}>修改并重新提交</Link>}{row.status === "SUBMITTED" && row.approvalStatus === "PENDING" && row.reviewerId === currentUserId && <button type="button" className="font-medium text-brand-700 hover:underline" disabled={pending} onClick={() => { setReviewingOutgoing(row); setReviewReason(""); }}>审核</button>}{isAdmin && ["SUBMITTED", "REJECTED"].includes(row.status) && <button type="button" className="font-medium text-rose-700 hover:underline" onClick={() => { setSelectedOutgoing([row.id]); setBatchReason(""); setBatchDialog("DELETE"); }}>删除</button>}<button type="button" className="text-brand-700 hover:underline" onClick={() => setExpandedOutgoing(expandedOutgoing === row.id ? null : row.id)}>{expandedOutgoing === row.id ? "收起详情" : "详情"}</button>{row.status === "APPROVED" && canEditPayment && <button type="button" className="font-medium text-brand-700 hover:underline" onClick={() => { setPaymentError(""); setPaying(row); setPaymentForm({ paidAt: new Date().toISOString().slice(0, 10), transactionNo: "", proofUrls: "", comment: "" }); }}>核销</button>}{row.paymentProofUrls.map((url, index) => <button type="button" key={url} disabled={downloadingProof !== null} onClick={() => void downloadPaymentProof(url)} className="font-medium text-brand-700 hover:underline disabled:opacity-50">{downloadingProof === url ? "下载中…" : "下载凭证"}{row.paymentProofUrls.length > 1 ? index + 1 : ""}</button>)}</div></td>
+<td className="px-3 text-right"><div className="flex flex-wrap justify-end gap-x-3 gap-y-1">{row.status === "SUBMITTED" && row.approvalStatus === "PENDING" && row.applicantId === currentUserId && <button type="button" className="mr-3 font-medium text-brand-700" disabled={pending} onClick={() => withdrawForEdit(row.kind === "PAYMENT" ? "PAYMENT_REQUEST" : "EXPENSE_CLAIM", row.id)}>撤回修改</button>}{["REJECTED", "WITHDRAWN"].includes(row.status) && row.applicantId === currentUserId && <Link className="font-medium text-brand-700 hover:underline" href={`/finance/workbench?editRequestType=${row.kind === "PAYMENT" ? "PAYMENT_REQUEST" : "EXPENSE_CLAIM"}&editRequestId=${encodeURIComponent(row.id)}`}>修改并重新提交</Link>}{row.status === "SUBMITTED" && row.approvalStatus === "PENDING" && row.reviewerId === currentUserId && <button type="button" className="font-medium text-brand-700 hover:underline" disabled={pending} onClick={() => { setReviewingOutgoing(row); setReviewReason(""); }}>审核</button>}{isAdmin && ["SUBMITTED", "REJECTED"].includes(row.status) && <button type="button" className="font-medium text-rose-700 hover:underline" onClick={() => { setSelectedOutgoing([row.id]); setBatchReason(""); setBatchDialog("DELETE"); }}>删除</button>}{row.kind==="PAYMENT"&&row.status==="PAID"&&(canManagePayment||row.applicantId===currentUserId)&&<button className="font-medium text-brand-700 hover:underline" onClick={()=>setExpandedOutgoing(row.id)}>更新凭证／登记付款失败</button>}<button type="button" className="text-brand-700 hover:underline" onClick={() => setExpandedOutgoing(expandedOutgoing === row.id ? null : row.id)}>{expandedOutgoing === row.id ? "收起详情" : "详情"}</button>{row.status === "APPROVED" && canEditPayment && <button type="button" className="font-medium text-brand-700 hover:underline" onClick={() => { setPaymentError(""); setPaying(row); setPaymentForm({ paidAt: new Date().toISOString().slice(0, 10), transactionNo: "", proofUrls: "", comment: "" }); }}>核销</button>}{row.paymentProofUrls.map((url, index) => <button type="button" key={url} disabled={downloadingProof !== null} onClick={() => void downloadPaymentProof(url)} className="font-medium text-brand-700 hover:underline disabled:opacity-50">{downloadingProof === url ? "下载中…" : "下载凭证"}{row.paymentProofUrls.length > 1 ? index + 1 : ""}</button>)}</div></td>
                     </tr>
-                    {expandedOutgoing === row.id && <tr><td colSpan={7} className="bg-[#faf8ff] px-5 py-4"><OutgoingDetails row={row} />{row.applicantId === currentUserId && row.approvalStatus === "PENDING" && <label className="mt-3 block max-w-md text-xs font-medium text-slate-600">更换审核人<select className="input mt-1" value={row.reviewerId ?? ""} disabled={pending} onChange={(event) => changeOutgoingReviewer(row, event.target.value)}>{reviewerOptions.map((option) => <option key={option.id} value={option.id}>{option.label} · {option.email}</option>)}</select></label>}</td></tr>}
+                    {expandedOutgoing === row.id && <tr><td colSpan={7} className="bg-[#faf8ff] px-5 py-4"><OutgoingDetails row={row} />{row.kind === "PAYMENT" && (canManagePayment || row.applicantId===currentUserId) && <PaymentLifecyclePanel row={row} accounts={payerAccounts} canReview={canManagePayment} />}{row.applicantId === currentUserId && row.approvalStatus === "PENDING" && <label className="mt-3 block max-w-md text-xs font-medium text-slate-600">更换审核人<select className="input mt-1" value={row.reviewerId ?? ""} disabled={pending} onChange={(event) => changeOutgoingReviewer(row, event.target.value)}>{reviewerOptions.map((option) => <option key={option.id} value={option.id}>{option.label} · {option.email}</option>)}</select></label>}</td></tr>}
                     </Fragment>
                   ))}
                 </tbody>
@@ -1190,9 +1204,9 @@ export function FinanceWorkbenchClient({
         <section className="card overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5">
             <div>
-              <h2 className="font-semibold text-slate-900">付款异常记录</h2>
+              <h2 className="font-semibold text-slate-900">渠道应付数据异常</h2>
               <p className="mt-1 text-xs text-slate-500">
-                付款流程中需要人工处理的异常记录，当前展示最近 50 条。
+                渠道应付数据关联、金额等校验问题，不表示银行付款失败；银行失败请在付款申请中人工登记。当前展示最近 50 条。
               </p>
             </div>
             <span className="rounded-full bg-red-50 px-3 py-1 text-xs font-medium text-red-700">
@@ -1248,7 +1262,7 @@ export function FinanceWorkbenchClient({
             </table>
             {!payableExceptions.length && (
               <p className="p-10 text-center text-sm text-slate-500">
-                暂无付款异常记录。
+                暂无渠道应付数据异常。
               </p>
             )}
           </div>
@@ -1284,7 +1298,7 @@ export function FinanceWorkbenchClient({
       {paying && (
         <Modal open onClose={() => !pending && !uploadingProof && setPaying(null)} title="登记付款并核销" size="sm">
           {paymentError && <p role="alert" className="mb-4 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{paymentError}</p>}
-          <div className="space-y-4"><p className="text-sm text-slate-700">{paying.requestNo} · {paying.objectName} · <strong>{money(paying.amount, paying.currency)}</strong></p><label className="block text-sm"><span className="label">付款日期 *</span><input type="date" className="input" value={paymentForm.paidAt} onChange={(event) => setPaymentForm({ ...paymentForm, paidAt: event.target.value })} /></label><label className="block text-sm"><span className="label">交易流水号 *</span><input className="input" value={paymentForm.transactionNo} onChange={(event) => setPaymentForm({ ...paymentForm, transactionNo: event.target.value })} /></label><label className="block text-sm"><span className="label">付款回单 *</span><input type="file" multiple className="input mb-2" disabled={uploadingProof || pending} onChange={(event) => void uploadPaymentProofs(Array.from(event.target.files ?? []))} /><textarea className="input min-h-24" value={paymentForm.proofUrls} onChange={(event) => setPaymentForm({ ...paymentForm, proofUrls: event.target.value })} placeholder="也可填写回单 URL，每行一条" />{uploadingProof && <span className="mt-1 block text-xs text-slate-500">正在上传付款回单…</span>}</label><label className="block text-sm"><span className="label">付款备注</span><textarea className="input min-h-20" value={paymentForm.comment} onChange={(event) => setPaymentForm({ ...paymentForm, comment: event.target.value })} /></label><div className="flex justify-end gap-2"><button type="button" className="btn-secondary" disabled={pending || uploadingProof} onClick={() => setPaying(null)}>取消</button><button type="button" className="btn-primary" disabled={pending || uploadingProof} onClick={submitPaymentSettlement}>{pending ? "处理中…" : "确认付款并核销"}</button></div></div>
+          <div className="space-y-4"><p className="text-sm text-slate-700">{paying.requestNo} · {paying.objectName} · <strong>{money(paying.returnedAmount || paying.amount, paying.currency)}</strong></p>{paying.kind === "PAYMENT" && <><label className="block text-sm"><span className="label">实际付款账户</span><PaymentAccountSelector accounts={payerAccounts} currency={paying.currency} entity={paying.payerEntityKey||paying.payerEntity} value={actualPayerAccountId} onChange={setActualPayerAccountId} emptyLabel={`沿用原账户：${paying.actualPayerLabel||paying.originalPayerLabel||"历史未记录，请选择实际账户"}`}/></label><PaymentAccountDetails title="申请时付款账户（历史记录）" details={paying.originalPayerDetails}/><PaymentAccountDetails title="最近实际付款账户（历史记录）" details={paying.actualPayerDetails}/><label className="block text-sm"><span className="label">账户修正原因（更换账户时必填）</span><textarea className="input" value={accountCorrectionReason} onChange={e=>setAccountCorrectionReason(e.target.value)}/></label></>}<label className="block text-sm"><span className="label">付款日期 *</span><input type="date" className="input" value={paymentForm.paidAt} onChange={(event) => setPaymentForm({ ...paymentForm, paidAt: event.target.value })} /></label><label className="block text-sm"><span className="label">交易流水号 *</span><input className="input" value={paymentForm.transactionNo} onChange={(event) => setPaymentForm({ ...paymentForm, transactionNo: event.target.value })} /></label><label className="block text-sm"><span className="label">付款回单 *</span><input type="file" multiple className="input mb-2" disabled={uploadingProof || pending} onChange={(event) => void uploadPaymentProofs(Array.from(event.target.files ?? []))} /><textarea className="input min-h-24" value={paymentForm.proofUrls} onChange={(event) => setPaymentForm({ ...paymentForm, proofUrls: event.target.value })} placeholder="也可填写回单 URL，每行一条" />{uploadingProof && <span className="mt-1 block text-xs text-slate-500">正在上传付款回单…</span>}</label><label className="block text-sm"><span className="label">付款备注</span><textarea className="input min-h-20" value={paymentForm.comment} onChange={(event) => setPaymentForm({ ...paymentForm, comment: event.target.value })} /></label><div className="flex justify-end gap-2"><button type="button" className="btn-secondary" disabled={pending || uploadingProof} onClick={() => setPaying(null)}>取消</button><button type="button" className="btn-primary" disabled={pending || uploadingProof} onClick={submitPaymentSettlement}>{pending ? "处理中…" : "确认付款并核销"}</button></div></div>
         </Modal>
       )}
       {batchDialog && (

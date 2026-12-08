@@ -7,6 +7,7 @@ import { resolveUserPermission } from "@/lib/permissionResolver";
 import { isStaff } from "@/lib/permissions";
 import { financePayeeDetails } from "@/lib/financePayee";
 import { paymentTypeLabel } from "@/lib/financePaymentLabels";
+import { receivingCompanyAccounts, companyAccountEntityKey } from "@/lib/companyAccounts";
 import { FinanceWorkbenchClient } from "./FinanceWorkbenchClient";
 import { resolveDomesticBillingDetails } from "@/lib/domesticBillingDetails";
 import { FinanceFlowHub, type ProfileCategory } from "./FinanceFlowHub";
@@ -119,10 +120,11 @@ export default async function FinanceWorkbenchPage({
   }>;
 }) {
   const session = await requireSession();
+  const receivingAccounts = await receivingCompanyAccounts();
   const params = await searchParams;
   const focusedBillingRequestId = params.focusBillingRequest;
   if (!isStaff(session.role)) redirect("/finance");
-  const [invoicePermission, receivablePermission, channelPermission, paymentPermission, expensePermission, profilePermission] =
+  const [invoicePermission, receivablePermission, channelPermission, paymentPermission, expensePermission, profilePermission, paymentProcessingPermission] =
     await Promise.all([
       resolveUserPermission(session.userId, "finance.billing_requests"),
       resolveUserPermission(session.userId, "finance.receivables"),
@@ -130,6 +132,7 @@ export default async function FinanceWorkbenchPage({
       resolveUserPermission(session.userId, "finance.payment_requests"),
       resolveUserPermission(session.userId, "finance.expenses"),
       resolveUserPermission(session.userId, "finance.profiles"),
+      resolveUserPermission(session.userId, "finance.payments"),
     ]);
   const canViewBilling =
     hasPermissionLevel(invoicePermission, "READ") ||
@@ -518,6 +521,7 @@ export default async function FinanceWorkbenchPage({
               targetSite: true,
               coopChannels: true,
               partyBBankAccounts: true,
+              partyBCompany: true,
             },
             orderBy: { createdAt: "desc" },
           },
@@ -555,6 +559,35 @@ export default async function FinanceWorkbenchPage({
   ]);
   const visibleBillingIds = [...new Set([...billingRequests,...myBillingRequests].map((row) => row.id))];
   const visiblePaymentIds = [...new Set([...paymentRequests,...myPaymentRequests].map((row) => row.id))];
+  const paymentExceptions = await prisma.paymentException.findMany({where:{paymentRequestId:{in:visiblePaymentIds}},orderBy:{createdAt:'desc'}});
+  const paymentRecoveryFor = (row: {id:string;version:number;returnedAmount:number;actualPayerSnapshot:string;originalPayerSnapshot:string;payerEntity:string;currency:string}) => ({
+    version:row.version,returnedAmount:row.returnedAmount,payerEntity:row.payerEntity,
+    actualPayerSnapshot:row.actualPayerSnapshot,originalPayerSnapshot:row.originalPayerSnapshot,
+    originalPayerLabel: paymentPayerLabel(row.originalPayerSnapshot, row.id),
+    actualPayerLabel: paymentPayerLabel(row.actualPayerSnapshot, row.id),
+    payerEntityKey:companyAccountEntityKey({legalEntity:row.payerEntity})??undefined,
+    originalPayerDetails:paymentPayerDetails(row.originalPayerSnapshot,row.id),
+    actualPayerDetails:paymentPayerDetails(row.actualPayerSnapshot,row.id),
+    proofHistory:requestAttachments.filter(f=>f.entityType==='PAYMENT_REQUEST'&&f.entityId===row.id&&['SUPERSEDED_PAYMENT_PROOF','VOIDED_PAYMENT_PROOF','REFUNDED_PAYMENT_PROOF'].includes(f.attachmentType)).map(f=>({url:f.fileUrl,label:f.fileUrl.split('/').pop()??'历史凭证',state:f.attachmentType==='VOIDED_PAYMENT_PROOF'?'已作废（付款失败）':f.attachmentType==='REFUNDED_PAYMENT_PROOF'?'已退款关联凭证':'已替换／作废留档'})),
+    paymentExceptions:paymentExceptions.filter(e=>e.paymentRequestId===row.id).map(e=>({id:e.id,type:e.type,amount:e.amount,reason:e.reason,proofUrls:parseStringList(e.proofUrls),status:e.status,submittedById:e.submittedById,reviewedById:e.reviewedById,createdAt:e.createdAt.toISOString()})),
+  });
+  function paymentPayerLabel(snapshot:string,id:string){
+    const record=[...paymentRequests,...myPaymentRequests].find(r=>r.id===id);
+    const saved=auditMetadata(snapshot);const legacy=auditMetadata(record?.payeeSnapshot??'{}');
+    const profile=companyPaymentAccounts.find(a=>a.id===(saved.id??legacy.payerProfileId)||!!record?.payerAccountKey&&(a.payerAccountKey===record.payerAccountKey||a.id===record.payerAccountKey));
+    const name=saved.accountName??legacy.payerAccountName??profile?.accountName;
+    const bank=saved.bankName??legacy.payerBankName??profile?.bankName;
+    const number=saved.accountNumber??legacy.payerAccountNumber??profile?.accountNumber;
+    return name?[name,bank,record?.currency,number?`尾号 ${String(number).slice(-4)}`:null].filter(Boolean).join(' · '):'未保存原付款账户，请选择实际付款账户';
+  }
+  function paymentPayerDetails(snapshot:string,id:string){
+    const record=[...paymentRequests,...myPaymentRequests].find(r=>r.id===id);
+    const saved=auditMetadata(snapshot);const old=auditMetadata(record?.payeeSnapshot??'{}');
+    const profile=companyPaymentAccounts.find(a=>a.id===(saved.id??old.payerProfileId)||!!record?.payerAccountKey&&(a.payerAccountKey===record.payerAccountKey||a.id===record.payerAccountKey));
+    const hasSnapshot=!!saved.accountName;const hasEmbedded=!!old.payerAccountName;
+    const value=(field:string,legacy:string)=>String((hasSnapshot?saved[field]:hasEmbedded?old[legacy]:(profile as unknown as Record<string,unknown>|undefined)?.[field])??'未记录');
+    return [{label:'付款主体',value:record?.payerEntity??'未记录'},{label:'账户名称',value:hasSnapshot?String(saved.name??'未记录'):hasEmbedded?'原申请付款账户':profile?.name??'未记录'},{label:'户名',value:value('accountName','payerAccountName')},{label:'银行／平台',value:value('bankName','payerBankName')},{label:'账号',value:value('accountNumber','payerAccountNumber')},{label:'币种',value:String(saved.currency??record?.currency??'未记录')},{label:'SWIFT',value:value('swiftCode','payerSwiftCode')},{label:'资料来源',value:hasSnapshot?'原操作保存的账户快照':hasEmbedded?'原申请保存的付款账户信息；未保存字段显示未记录':profile?'原申请仅关联账户，展示当前目录资料，不代表历史快照':'原申请未保存具体付款账户，无法还原，请手动选择实际付款账户'}];
+  }
   const visibleExpenseIds = [...new Set([...expenseClaims,...myExpenseClaims].map((row) => row.id))];
   const historyScope = [{entityType:"BILLING_REQUEST",entityId:{in:visibleBillingIds}}, {entityType:"PAYMENT_REQUEST",entityId:{in:visiblePaymentIds}}, {entityType:"EXPENSE_CLAIM",entityId:{in:visibleExpenseIds}}];
   const [auditEvents, revisions] = await Promise.all([
@@ -596,10 +629,12 @@ export default async function FinanceWorkbenchPage({
         { entityType: "PAYMENT_REQUEST", entityId: { in: visiblePaymentIds } },
         { entityType: "EXPENSE_CLAIM", entityId: { in: visibleExpenseIds } },
       ] },
-      select: { entityType: true, entityId: true, fileUrl: true },
+      select: { entityType: true, entityId: true, fileUrl: true, attachmentType:true },
       orderBy: { createdAt: "asc" },
     }),
   ]);
+  const companyPaymentAccounts=await prisma.financeAccountProfile.findMany({where:{accountType:{in:['COMPANY_BANK','COMPANY_PAYER']}},orderBy:[{isDefault:'desc'},{name:'asc'}]});
+  const payerAccountOptions=companyPaymentAccounts.map(a=>({id:a.id,label:a.name,accountName:a.accountName,accountNumber:a.accountNumber,bankName:a.bankName??undefined,currency:a.currency,canPay:a.canPay,canReceive:a.canReceive,status:a.status,legalEntity:a.legalEntity,accountType:a.accountType,legalEntityKey:companyAccountEntityKey(a)??undefined,subtitle:a.legalEntity}));
   const stepsFor = (entityType: string, entityId: string) =>
     approvalSteps
       .filter(
@@ -629,6 +664,8 @@ export default async function FinanceWorkbenchPage({
         workbench={
           <FinanceWorkbenchClient
             currentUserId={session.userId}
+            canManagePayment={hasPermissionLevel(paymentProcessingPermission,'MANAGE')}
+            payerAccounts={payerAccountOptions}
             canViewBilling={canViewBilling}
             canViewPayment={canViewChannel}
             canEditBilling={hasPermissionLevel(invoicePermission, "EDIT")}
@@ -840,6 +877,7 @@ export default async function FinanceWorkbenchPage({
             })}
             outgoingRequests={[
               ...paymentRequests.map((row) => ({
+                ...paymentRecoveryFor(row),
                 id: row.id,
                 requestNo: row.requestNo,
                 category: (
@@ -867,6 +905,8 @@ export default async function FinanceWorkbenchPage({
                 attachmentUrls: requestAttachments.filter((file) => file.entityType === "PAYMENT_REQUEST" && file.entityId === row.id).map((file) => file.fileUrl),
                 details: [
                   { label: "付款类型", value: paymentTypeLabel(row.requestType) },
+                  { label: "实际付款账户", value: (()=>{const a=auditMetadata(row.actualPayerSnapshot);return [a.accountName,a.bankName,a.accountNumber].filter(Boolean).join(' · ')||'尚未确认实际账户';})() },
+                  { label: "待补付金额", value: `${row.currency} ${row.returnedAmount.toFixed(2)}` },
                   { label: "付款主体", value: row.payerEntity },
                   { label: "付款账户", value: (() => { try { const account = JSON.parse(row.payeeSnapshot || "{}"); return `${account.payerAccountName ?? "—"} · ${account.payerAccountNumber ?? "—"}`; } catch { return "—"; } })() },
                   ...financePayeeDetails(row.payeeSnapshot),
@@ -879,6 +919,7 @@ export default async function FinanceWorkbenchPage({
                 reviewerName: (() => { const id = approvalSteps.find((step) => step.entityType === "PAYMENT_REQUEST" && step.entityId === row.id && step.stepNo === 1)?.assigneeId; return id ? financeUserMap.get(id) ?? null : null; })(),
                 approvalStatus: approvalSteps.find((step) => step.entityType === "PAYMENT_REQUEST" && step.entityId === row.id && step.stepNo === 1)?.status ?? null,
                 paymentProofUrls: parseStringList(row.paymentProofUrls),
+                paidAt: row.paidAt?.toISOString()??null,
                 createdAt: row.createdAt.toISOString(),
                 kind: "PAYMENT" as const,
               })),
@@ -936,6 +977,7 @@ export default async function FinanceWorkbenchPage({
                 approvalPolicies,
                 currentUserId: session.userId,
                 currentUserIsAdmin: session.role === "ADMIN",
+                canManagePayments: hasPermissionLevel(paymentProcessingPermission,'MANAGE'),
                 customers: financeCustomers.map((customer) => ({
                   id: customer.id,
                   label: customer.brandName,
@@ -961,18 +1003,20 @@ export default async function FinanceWorkbenchPage({
                   customer.contracts.map((contract) => ({
                     id: contract.id,
                     label: contract.contractNo,
+                    legalEntityKey: contract.partyBCompany??undefined,
                     customerId: customer.id,
                     subtitle: customer.brandName,
                     address: contract.partyAAddress ?? undefined,
                     promoPlatforms: parseStringList(contract.promoPlatform),
                     targetSites: parseStringList(contract.targetSite),
                     affiliatePlatforms: parseStringList(contract.coopChannels),
-                    receivingAccounts: contractInvoiceAccounts(
-                      contract.partyBBankAccounts,
-                    )
+                    receivingAccounts: [...receivingAccounts].sort((a,b)=>Number(parseStringList(contract.partyBBankAccounts).some(k=>(invoiceBankAccountForKey(k)?.key??k)===b.key))-Number(parseStringList(contract.partyBBankAccounts).some(k=>(invoiceBankAccountForKey(k)?.key??k)===a.key)))
                       .map((account) => ({
                         key: account.key,
                         label: account.label,
+                        currency: account.currency,
+                        legalEntityKey: account.legalEntityKey,
+                        isContractAccount:parseStringList(contract.partyBBankAccounts).some(k=>(invoiceBankAccountForKey(k)?.key??k)===account.key),
                       })),
                   })),
                 ),
@@ -980,20 +1024,7 @@ export default async function FinanceWorkbenchPage({
                   { id: "FOSHAN_LINGYUE", label: "佛山灵跃" },
                   { id: "THRAIVE_HK", label: "Thraive 势来" },
                 ],
-                payerAccounts: financeAccounts
-                  .filter((account) =>
-                    account.accountType.toUpperCase().includes("COMPANY"),
-                  )
-                  .map((account) => ({
-                    id: account.id,
-                    label: account.name,
-                    subtitle: `${account.legalEntity} · ${account.currency}`,
-                    accountName: account.accountName,
-                    legalEntityKey: account.legalEntityKey ?? undefined,
-                    accountNumber: account.accountNumber,
-                    bankName: account.bankName ?? undefined,
-                    currency: account.currency,
-                  })),
+                payerAccounts: payerAccountOptions,
                 payeeAccounts: financeAccounts
                   .filter(
                     (account) =>
@@ -1054,6 +1085,8 @@ export default async function FinanceWorkbenchPage({
                     })),
                   ),
                   ...financeAccounts.map((account) => ({
+                    canReceive: account.canReceive,
+                    canPay: account.canPay,
                     ownerObjectId: account.payerAccountKey ?? undefined,
                     accountType: account.accountType,
                     country: account.country ?? undefined,
@@ -1122,12 +1155,13 @@ export default async function FinanceWorkbenchPage({
                   .filter((user) => session.role === "ADMIN" || user.id !== session.userId)
                   .map((user) => ({ id: user.id, label: user.name, subtitle: user.email })),
                 paymentProgress: myPaymentRequests.map((row) => ({
+                  ...paymentRecoveryFor(row),
                   id: row.id,
                   applicantId: row.applicantId,
                   requestNo: row.requestNo,
                   objectName: row.supplier?.name ?? "未关联收款对象",
                   detail: row.reason,
-                  details: financePayeeDetails(row.payeeSnapshot),
+                  details: [...financePayeeDetails(row.payeeSnapshot),{label:'实际付款账户',value:(()=>{const a=auditMetadata(row.actualPayerSnapshot);return [a.accountName,a.bankName,a.accountNumber].filter(Boolean).join(' · ')||'尚未确认实际账户';})()},{label:'待补付金额',value:`${row.currency} ${row.returnedAmount.toFixed(2)}`}],
                   currency: row.currency,
                   amount: row.amount,
                   status: row.status,

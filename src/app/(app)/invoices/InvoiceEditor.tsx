@@ -413,6 +413,8 @@ export function InvoiceEditor({
   const currencies = Object.keys(totalsByCurrency);
   const mixedCurrency = currencies.length > 1;
   const summaryCurrency = mixedCurrency ? "MIXED" : currencies[0] || "USD";
+  const companyKeys = new Set(selectedContracts.map(c=>c.legalEntityKey).filter(Boolean));
+  const receivingChoices = options.bankAccounts.filter(a=>(!a.currency || summaryCurrency==="MIXED" || a.currency===(summaryCurrency==="RMB"?"CNY":summaryCurrency)) && (!companyKeys.size || !a.legalEntityKey || companyKeys.has(a.legalEntityKey)));
   const summaryPeriodType = items[0]?.periodType || "MONTH";
   const summaryPeriodLabel = items[0]?.periodLabel || "";
 
@@ -1195,7 +1197,8 @@ export function InvoiceEditor({
                       ? "请选择收款账户"
                       : "请先选择合同"}
                   </option>
-                  {options.bankAccounts.map((account) => (
+                  {bankAccountKey && !receivingChoices.some(a=>a.key===bankAccountKey) && <option value={bankAccountKey}>历史账户（重新开具前请选择有效同公司、同币种账户）</option>}
+                  {receivingChoices.map((account) => (
                     <option key={account.key} value={account.key}>
                       {account.label}
                       {selectedContracts.some((contract) =>

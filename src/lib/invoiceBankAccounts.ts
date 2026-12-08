@@ -1,4 +1,6 @@
 export type InvoiceBankAccount = {
+  currency?: string;
+  legalEntityKey?: string | null;
   key: string;
   label: string;
   beneficiary: string;

@@ -2225,6 +2225,10 @@ model SupplierBankAccount {
 }
 
 model PaymentRequest {
+  originalPayerSnapshot String @default("{}")
+  actualPayerSnapshot String @default("{}")
+  version Int @default(0)
+  returnedAmount Float @default(0)
   id               String    @id @default(cuid())
   requestNo        String    @unique
   requestType      String    @default("SUPPLIER") // SUPPLIER | CHANNEL | AFFILIATE | REIMBURSEMENT | OTHER
@@ -2409,6 +2413,8 @@ model FinanceAttachment {
 }
 
 model FinanceAccountProfile {
+  canReceive Boolean @default(false)
+  canPay Boolean @default(true)
   id              String   @id @default(cuid())
   profileNo       String   @unique
   name            String
@@ -2443,4 +2449,21 @@ model FinanceAccountProfile {
   @@index([accountType, legalEntityKey, status])
   @@index([accountType, status])
   @@index([currency, status])
+}
+
+model PaymentException {
+ id String @id @default(cuid())
+ paymentRequestId String
+ type String
+ amount Float @default(0)
+ reason String
+ proofUrls String @default("[]")
+ status String @default("PENDING")
+ submittedById String
+ reviewedById String?
+ reviewedAt DateTime?
+ createdAt DateTime @default(now())
+ beforeSnapshot String @default("{}")
+ revision Int @default(0)
+ @@index([paymentRequestId, status])
 }

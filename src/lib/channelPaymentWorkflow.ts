@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createTwoStageFinanceApproval } from "@/lib/financeApproval";
+import { assertPaymentAccountEligible,companyAccountEntityKey } from './paymentAccountRules';
 
 const marker = (periodId: string) => `[CHANNEL_PERIOD:${periodId}]`;
 
@@ -32,8 +33,11 @@ export async function ensureChannelPaymentRequest(
   const amount = Math.round((due - paid + Number.EPSILON) * 100) / 100;
   if (amount <= 0) throw new Error("该渠道周期没有待付余额。");
   const currency = streamType === "COMMISSION" ? (period.commissionReceivedCurrency ?? "USD") : (period.fixedFeeReceivedCurrency ?? "USD");
-  const payer = await tx.financeAccountProfile.findFirst({ where: { status: "ACTIVE", currency: currency === "RMB" ? "CNY" : currency, isDefault: true }, orderBy: { createdAt: "asc" } });
+  const candidates = await tx.financeAccountProfile.findMany({ where: { status: "ACTIVE", accountType: { in: ["COMPANY_BANK", "COMPANY_PAYER"] }, canPay: true, currency: currency === "RMB" ? "CNY" : currency, isDefault: true }, orderBy: { createdAt: "asc" } });
+  if(new Set(candidates.map(companyAccountEntityKey)).size>1)throw new Error('该币种有多个公司主体的默认付款账户，无法确定渠道付款主体，请财务核对后手工选择，禁止自动选取。');
+  const payer = candidates[0];
   if (!payer) throw new Error(`未配置 ${currency} 的默认付款账户，不能自动创建付款申请。`);
+  assertPaymentAccountEligible(payer,{currency});
   const supplierName = period.reconciliation.channelUser.name;
   let supplier = await tx.supplier.findFirst({ where: { name: supplierName, type: "CHANNEL", status: "ACTIVE" }, select: { id: true } });
   if (!supplier) supplier = await tx.supplier.create({ data: { supplierNo: `SUP-CH-${period.reconciliation.channelUserId}`, name: supplierName, type: "CHANNEL" }, select: { id: true } });
@@ -42,6 +46,7 @@ export async function ensureChannelPaymentRequest(
     data: {
       requestNo: `PAY-CH-${period.id}-${streamType}`, requestType: "CHANNEL", applicantId: period.reconciliation.channelUserId, supplierId: supplier.id,
       payerEntity: payer.legalEntity, payerAccountKey: payer.payerAccountKey ?? payer.id,
+      originalPayerSnapshot: JSON.stringify(payer),
       payeeSnapshot: period.reconciliation.channelPayeeSnapshot, reason: `渠道分账付款 · ${period.reconciliation.customer.brandName} · ${period.periodLabel ?? `第${period.periodIndex}期`}`,
       currency: currency === "RMB" ? "CNY" : currency, amount, relatedInvoiceId: source.allocation.invoiceId, relatedReceiptId: source.allocation.receiptId,
       note: `${marker(periodId)} 自动生成；渠道凭证 ${document.documentNo ?? document.id}`,

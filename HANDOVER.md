@@ -1,5 +1,28 @@
 # Thrive Hub Handover
 
+## 2026-12-07 公司账户统一与付款异常处理（待用户手动部署）
+
+- 2026-12-08用户授权全部修改commit/push、由用户手动部署。发布前完整npm run build通过，复审修复后最终next build也通过（88/88页、exit0）；独立类型及专项回归检查通过。仅28个功能/迁移/初始化/测试/交接文件纳入提交，私有配置和演示种子不提交。生产只读当前23cbd72、PM2 online，最近备份2026-12-08 03:01:54 +0800 integrity=ok，未代部署。
+- 发布迁移为20261207100000_company_accounts_payment_recovery，仅ADD/CREATE；生产须备份、停止PM2后build，成功后保持stopped运行 `NODE_ENV=production node node_modules/tsx/dist/cli.mjs scripts/initialize-company-receiving-accounts.ts --apply`，成功再重启。脚本主动加载env、检查现有SQLite路径并动态导入Prisma，防连错/新建空库；幂等保留旧资料，旧付款账户用途不一律开放。现有cron不改。
+- 发布复审补齐：补付空账户优先最近实际账户→原快照→旧payerProfileId→唯一payerAccountKey关联；歧义要求手选，旧收款人信息不再写入付款快照。重提更新新付款账户快照。A申请改B付款→退款→空值续B、legacy仅key唯一/歧义、旧快照保留、重提等真实SQLite回归均通过。自动渠道新申请保存付款快照；同币种多个公司默认时禁止自动猜选主体。
+
+- 2026-12-08进一步修正付款账户下拉：付款申请、工作台核销弹窗、付款补正Panel统一PaymentAccountSelector，读取全部公司账户（含不可付/停用），不隐藏；显示未启付款用途、币种不符、公司不符、停用、主体缺失等多个理由，默认仅可用项，切主体/币种清无效值。不自动修改账户用途。
+- 统一纯规则paymentAccountRules.ts供前后端使用（新建/实际付款/重提/补正/自动渠道默认账户），已知公司别名精确归一，不用包含匹配猜主体。原账户下方显示户名、银行、完整账号、币种、SWIFT及来源；只关联当前目录时明确非历史快照；旧TEST-PAY-002演示数据缺少具体付款账号，不伪造原账户。
+- 验证：独立tsc、规则测试、付款真实SQLite全链测试、下拉渲染专项（全部可见+禁用原因+原账户详情）通过，本地认证工作台HTTP200且含账户状态/详情DTO。本轮无新Schema/迁移/真实通知/生产操作，未commit/push。
+
+- 2026-12-08用户进一步明确付款异常由人工发现登记，未对接银行。付款记录增加主操作“更新凭证／登记付款失败”；原渠道异常块改名“渠道应付数据异常”，避免误认银行检测。旧回单按已替换、付款失败作废、退款关联三种状态留档，下载授权保留；人工报告→独立财务复核→差额补付/换账户上传新回单的真实SQLite测试通过。无新增Schema。
+- 收款目录第4个Payoneer缺失源于旧资料legalEntityKey为空；新增已知主体名称精确规范化兼容（去空格及标点，不做模糊包含匹配）。开票申请显示全部可收款目录，合同账户标注/优先默认，不匹配主体或币种disabled并说明。付款默认原账户显示名称、银行、币种、尾号。
+- 最新独立tsc通过；账户主体兼容专项、付款异常mock与真实隔离测试通过；认证本地HTTP请求/finance/workbench和/invoices均200，工作台包含Payoneer目录。没有生产写入、真实消息、commit或push；完整生产build仍待发布前验证。
+
+- 2026-12-08恢复验证：前轮本地迁移和初始化已实际exit0，82迁移最新，独立tsc退出0。首次打开页面发现root后补import位于use server前导致编译500，已修financeUnified.ts和financeResubmit.ts，将指令恢复首行。使用短期内存本地测试会话只读请求/invoices和/finance/workbench，均HTTP200且无服务端错误；未向用户输出会话或业务数据。完整生产构建仍待验证，未提交/部署。
+
+- 用户明确确认新增结构：FinanceAccountProfile canReceive/canPay；PaymentRequest originalPayerSnapshot/actualPayerSnapshot/version/returnedAmount；PaymentException历史表。迁移20261207100000_company_accounts_payment_recovery仅ADD COLUMN/CREATE TABLE/INDEX，无删除旧数据。
+- 公司账户用途可同时选择；Invoice与开票申请切目录、公司/币种筛选；旧三收款账户需在迁移并备份后运行scripts/initialize-company-receiving-accounts.ts --apply幂等纳入目录（默认preview，不启用其他旧付款账户收款用途）。历史Invoice快照保持。
+- 本人已审核通过付款可登记日期/流水/回单并核销，不能自己审批。实际付款账户修正需原因；补正保留旧回单附件及版本。FAILED/REFUND由另一位有finance.payments MANAGE的财务确认，按异常额恢复本单待补付，原申请额不变，补付仅差额；不修改客户收款核销。历史自动渠道申请若关联独立ChannelPayment不能可靠冲正则明确阻止自动回退，需人工核对渠道链。
+- 新增账户目录真实隔离测试已通过初始化幂等、旧Invoice快照不变；迁移隔离逐旧字段/记录比较通过。付款真实SQLite动作测试最终通过：本人付款/他人拒绝/禁止本人审批/重复防护、legacy旧凭证补正下载关联保留、并发退款提交和财务确认恰一成功、部分30退款与差额补付、客户ReceiptAllocation前后保持。
+- Root后续补入validatedInvoiceReceivingNote至新建和重提，校验账户用途/币种/合同公司并保存可信meta快照；补旧付款弹窗主体筛选与待补付金额。尚需最终整合类型检查及完整build，不能依据Agent早期tsc结果认为整合完成。
+- 本地备份已完成backups/company-accounts-before-1796643932325.db。执行器随后持续卡顿，简单只读命令也数十秒到数分钟才启动；root本地迁移+初始化session17436和独立tsc session17230尚未返回，须先核实实际结果，禁止重复迁移/覆盖数据库或直接启动服务掩盖错误。生产无操作、无真实消息、未commit/push。
+
 ## 2026-12-01 应收提醒设置反向代理来源校验修复（本地未发布）
 
 - 生产保存/发送测试返回“请求来源无效”：旧逻辑将浏览器HTTPS Origin与代理内部request.url直接比较。PUT/POST改为精确比较NEXT_PUBLIC_APP_URL的origin，不信任Host或转发头；生产配置缺失/无效返回503，缺失/错误Origin仍403。仅非生产未配置时回退request.url。

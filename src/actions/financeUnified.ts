@@ -1,5 +1,8 @@
 "use server";
+import {assertPaymentAccountEligible} from '@/lib/paymentAccountRules';
+import {validatedInvoiceReceivingNote} from '@/lib/billingReceivingAccount';
 
+import {archivePaymentProofs} from '@/lib/paymentProofHistory';
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requireFeaturePermission } from "@/lib/permissionGuard";
@@ -94,6 +97,7 @@ export async function submitManualBillingRequest(input: {
       applicantNote='DOMESTIC_META:'+JSON.stringify({profileId:meta.profileId,invoiceKind:meta.invoiceKind,snapshot:{...details,source:'SNAPSHOT'}});
     }
     const request = await prisma.$transaction(async (tx) => {
+      if(input.documentType==='INVOICE')applicantNote=await validatedInvoiceReceivingNote(tx,input.note,input.contractId,normalized[0].currency);
       const created = await tx.billingRequest.create({ data: {
         requestNo: refNo("BR"), applicantId: session.userId, customerId: customer.id,
         contractId: input.contractId || null, legalEntityKey: customer.brandName,
@@ -195,7 +199,7 @@ export async function saveCustomerBillingProfile(input: { customerId: string; na
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : "保存开票资料失败。" }; }
 }
 
-export async function saveFinanceAccountProfile(input: { id?: string; name: string; accountType: string; legalEntity: string; legalEntityKey?: string; accountName: string; bankName?: string; accountNumber: string; currency?: string; country?: string; swiftCode?: string; bankAddress?: string; payeeAddress?: string; routingNumber?: string; bankAccountType?: string; accountHolderType?: string; accountHolderMobile?: string; accountHolderEmail?: string; note?: string; payerAccountKey?: string; attachmentUrls?: string[]; isDefault?: boolean }) {
+export async function saveFinanceAccountProfile(input: { id?: string; name: string; accountType: string; legalEntity: string; legalEntityKey?: string; accountName: string; bankName?: string; accountNumber: string; currency?: string; country?: string; swiftCode?: string; bankAddress?: string; payeeAddress?: string; routingNumber?: string; bankAccountType?: string; accountHolderType?: string; accountHolderMobile?: string; accountHolderEmail?: string; note?: string; payerAccountKey?: string; attachmentUrls?: string[]; isDefault?: boolean; canReceive?: boolean; canPay?: boolean }) {
   try {
     const session = await requireSession();
     await requireFeaturePermission(session, "finance.profiles", "MANAGE");
@@ -226,7 +230,8 @@ export async function saveFinanceAccountProfile(input: { id?: string; name: stri
         .filter(Boolean)
         .join(" / ") || null;
       const data = { name: cleanText(input.name), accountType: input.accountType || "COMPANY_BANK", legalEntity, accountName: cleanText(input.accountName), bankName: input.bankName ? cleanText(input.bankName) : null, accountNumber, currency, country: input.country?.trim().toUpperCase() || null, swiftCode: normalizedSwiftCode, bankAddress: input.bankAddress ? cleanText(input.bankAddress) : null, payeeAddress: input.payeeAddress ? cleanText(input.payeeAddress) : null, routingNumber: input.routingNumber?.trim() || null, bankAccountType: input.bankAccountType?.trim() || null, note: input.note?.trim() || null, payerAccountKey: input.payerAccountKey?.trim() || null, attachmentUrls: JSON.stringify(normalizeFinanceUrls(input.attachmentUrls)), isDefault: !!input.isDefault };
-      const linkedData = { ...data,
+      if(['COMPANY_PAYER','COMPANY_BANK'].includes(input.accountType)&&input.canReceive===false&&input.canPay===false)throw new Error('公司账户至少启用一种用途');
+      const linkedData = { ...data, canReceive: input.canReceive, canPay: input.canPay,
         attachmentUrls: input.attachmentUrls === undefined ? undefined : data.attachmentUrls,
         isDefault: input.isDefault === undefined ? undefined : data.isDefault,
         payerAccountKey: input.payerAccountKey === undefined ? undefined : data.payerAccountKey,
@@ -247,8 +252,9 @@ export async function createSupplierAndPaymentRequest(input: { payeeMode?: 'PROF
     if (input.reviewerId === session.userId && session.role !== "ADMIN") return { ok: false, error: "非管理员申请人不能选择自己作为审核人。" };
     if (!input.payerAccountProfileId) return { ok: false, error: "付款主体和付款账户必须从统一财务账户目录选择。" };
     const result = await prisma.$transaction(async (tx) => {
-      const payer = await tx.financeAccountProfile.findFirst({ where: { id: input.payerAccountProfileId, status: "ACTIVE" } });
-      if (!payer) throw new Error("所选付款主体或账户不存在、已停用，请重新选择。");
+      const payer = await tx.financeAccountProfile.findFirst({ where: { id: input.payerAccountProfileId } });
+      if (!payer) throw new Error("付款账户不存在，请重新选择。");
+      assertPaymentAccountEligible(payer,{currency:input.currency,payerEntity:input.payerEntity});
       if (!["COMPANY_PAYER", "COMPANY_BANK"].includes(payer.accountType)) throw new Error("付款账户必须选择已启用的公司账户。");
       const mode=input.payeeMode??(input.payeeAccountProfileId?'PROFILE':'NONE');
       if(!['PROFILE','NONE','PAYONEER'].includes(mode))throw new Error('请选择有效的收款方式。');
@@ -270,7 +276,7 @@ export async function createSupplierAndPaymentRequest(input: { payeeMode?: 'PROF
       let supplier = await tx.supplier.findFirst({ where: { name: supplierName, type: requestType, status: "ACTIVE" }, select: { id: true } });
       if (!supplier) supplier = await tx.supplier.create({ data: { supplierNo: refNo("SUP"), name: supplierName, type: requestType, country: input.country?.trim().toUpperCase() || null, ...(accountNumber ? { bankAccounts: { create: { accountName, bankName, accountNumber, country: input.country?.trim().toUpperCase() || null, currency: cleanCurrency(input.currency), swiftCode, isDefault: true } } } : {}) }, select: { id: true } });
       const payeeDetails = {...createPayeeSnapshot(payee ?? { name: supplierName, accountName, bankName, accountNumber:mode==='PROFILE'?accountNumber:'', swiftCode, country: input.country?.trim() || null, currency: cleanCurrency(input.currency) }),paymentMethod:mode};
-      const created = await tx.paymentRequest.create({ data: { requestNo: refNo("PAY"), applicantId: session.userId, supplierId: supplier.id, requestType, payerEntity: payer.legalEntity, payerAccountKey: payer.payerAccountKey ?? payer.id, payeeSnapshot: JSON.stringify({ ...payeeDetails, payeeProfileId: payee?.id ?? null, payerProfileId: payer.id, payerAccountName: payer.accountName, payerAccountNumber: payer.accountNumber }), reason: cleanText(input.reason), currency: cleanCurrency(input.currency), amount, scheduledAt: input.scheduledAt ? new Date(`${input.scheduledAt}T00:00:00`) : null, relatedInvoiceId: input.relatedInvoiceId || null, relatedReceiptId: input.relatedReceiptId || null, note: input.note?.trim() || null, items: { create: { description: cleanText(input.reason), amount, currency: cleanCurrency(input.currency), invoiceUrls: JSON.stringify(normalizeFinanceUrls(input.invoiceUrls)) } } }, select: { id: true } });
+      const created = await tx.paymentRequest.create({ data: { requestNo: refNo("PAY"), applicantId: session.userId, supplierId: supplier.id, requestType, payerEntity: payer.legalEntity, originalPayerSnapshot: JSON.stringify(payer), payerAccountKey: payer.payerAccountKey ?? payer.id, payeeSnapshot: JSON.stringify({ ...payeeDetails, payeeProfileId: payee?.id ?? null, payerProfileId: payer.id, payerAccountName: payer.accountName, payerAccountNumber: payer.accountNumber }), reason: cleanText(input.reason), currency: cleanCurrency(input.currency), amount, scheduledAt: input.scheduledAt ? new Date(`${input.scheduledAt}T00:00:00`) : null, relatedInvoiceId: input.relatedInvoiceId || null, relatedReceiptId: input.relatedReceiptId || null, note: input.note?.trim() || null, items: { create: { description: cleanText(input.reason), amount, currency: cleanCurrency(input.currency), invoiceUrls: JSON.stringify(normalizeFinanceUrls(input.invoiceUrls)) } } }, select: { id: true } });
       const reviewer = await createTwoStageFinanceApproval(tx, "PAYMENT_REQUEST", created.id, input.reviewerId);
       if(reviewer.reviewRequired)await tx.reminder.create({ data: { title: `待审核付款申请：${created.id}`, content: `${supplierName}的付款申请等待你审核。\n[[href:/finance/workbench?mainTab=PAYMENT&focusRequest=${created.id}]]`, remindDate: new Date(), type: "PAYMENT_REVIEW", targetId: reviewer.id, createdById: session.userId } });
       await linkFinanceRequestAttachments(tx,'PAYMENT_REQUEST',created.id,session.userId,input.attachmentUrls,normalizeFinanceUrls(input.invoiceUrls));
@@ -302,9 +308,10 @@ export async function createExpenseClaim(input: { reviewerId?: string; reimburse
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : "提交报销失败。" }; }
 }
 
-export async function decideFinanceRequest(entityType: "BILLING_REQUEST" | "PAYMENT_REQUEST" | "EXPENSE_CLAIM", id: string, action: "APPROVE" | "REJECT" | "PAID", details?: string | { comment?: string; proofUrls?: string[]; transactionNo?: string; paidAt?: string }) {
+export async function decideFinanceRequest(entityType: "BILLING_REQUEST" | "PAYMENT_REQUEST" | "EXPENSE_CLAIM", id: string, action: "APPROVE" | "REJECT" | "PAID", details?: string | { comment?: string; proofUrls?: string[]; transactionNo?: string; paidAt?: string; actualPayerAccountId?: string; accountCorrectionReason?: string }) {
   try {
     const session = await requireSession();
+    const ownPayment = action==='PAID' && entityType==='PAYMENT_REQUEST' && (await prisma.paymentRequest.findUnique({where:{id},select:{applicantId:true}}))?.applicantId===session.userId;
     await requireFeaturePermission(
       session,
       entityType === "BILLING_REQUEST"
@@ -312,9 +319,9 @@ export async function decideFinanceRequest(entityType: "BILLING_REQUEST" | "PAYM
         : entityType === "EXPENSE_CLAIM"
           ? "finance.expenses"
           : action === "PAID"
-            ? "finance.payments"
+            ? ownPayment ? "finance.payment_requests" : "finance.payments"
             : "finance.payment_requests",
-      action === "PAID" ? "MANAGE" : "EDIT",
+      ownPayment ? "EDIT" : action === "PAID" ? "MANAGE" : "EDIT",
     );
     const comment = typeof details === "string" ? details.trim() : details?.comment?.trim() || "";
     if (action === "REJECT" && !comment) return { ok: false, error: "驳回必须填写原因。" };
@@ -326,7 +333,8 @@ export async function decideFinanceRequest(entityType: "BILLING_REQUEST" | "PAYM
           ? await tx.paymentRequest.findUnique({ where: { id }, select: { applicantId: true, status: true } })
           : await tx.expenseClaim.findUnique({ where: { id }, select: { employeeId: true, status: true } }).then((row) => row ? ({ applicantId: row.employeeId, status: row.status }) : null);
       if (!entity) throw new Error("申请不存在。");
-      if (entity.applicantId === session.userId && session.role !== "ADMIN") throw new Error("非管理员申请人不得审核或执行自己的申请。");
+      if(action === "PAID" && entityType === "PAYMENT_REQUEST" && entity.applicantId !== session.userId) await requireFeaturePermission(session,"finance.payments","MANAGE");
+      if (!(action === "PAID" && entityType === "PAYMENT_REQUEST") && entity.applicantId === session.userId && session.role !== "ADMIN") throw new Error("非管理员申请人不得审核或执行自己的申请。");
       if (action === "REJECT" && ["APPROVED", "PROCESSING"].includes(entity.status)) {
         const returned = await tx.financeApprovalStep.updateMany({ where: { entityType, entityId: id, stepNo: 2, status: "PENDING" }, data: { status: "REJECTED", operatorId: session.userId, comment, actedAt: now } });
         if (returned.count !== 1) throw new Error("财务处理步骤已被处理，请刷新后重试。");
@@ -362,6 +370,29 @@ export async function decideFinanceRequest(entityType: "BILLING_REQUEST" | "PAYM
       } else {
         if (entityType === "BILLING_REQUEST") throw new Error("开票申请不能执行付款操作。");
         if (entity.status !== "APPROVED") throw new Error("仅审核通过或按配置免审的待付款申请可以付款。");
+        let actualPaymentAmount:number|undefined;
+        if(entityType==='PAYMENT_REQUEST') {
+          const user=await tx.user.findUnique({where:{id:session.userId},select:{status:true,role:true}});if(!user||user.status!=='APPROVED'||!['ADMIN','USER'].includes(user.role))throw new Error('仅启用内部账号可确认付款');
+          const payment=await tx.paymentRequest.findUniqueOrThrow({where:{id}});
+          if(await tx.paymentException.count({where:{paymentRequestId:id,status:'PENDING'}}))throw new Error('请先处理待确认付款异常');
+          actualPaymentAmount=payment.returnedAmount>0?payment.returnedAmount:payment.amount;
+          await archivePaymentProofs(tx,id,payment.paymentProofUrls,session.userId,'SUPERSEDED_PAYMENT_PROOF',normalizeFinanceUrls(typeof details==='string'?details:details?.proofUrls));
+          const old=JSON.parse(payment.payeeSnapshot||'{}');
+          const actualSnapshot=JSON.parse(payment.actualPayerSnapshot||'{}'),originalSnapshot=JSON.parse(payment.originalPayerSnapshot||'{}');
+          let baselinePayerId=[actualSnapshot.id,originalSnapshot.id,old.payerProfileId].find(value=>typeof value==='string'&&value.trim()) as string|undefined;
+          const payerId=typeof details==='string'?undefined:details?.actualPayerAccountId?.trim();
+          if(!baselinePayerId&&payment.payerAccountKey){
+            const legacyMatches=await tx.financeAccountProfile.findMany({where:{accountType:{in:['COMPANY_BANK','COMPANY_PAYER']},OR:[{id:payment.payerAccountKey},{payerAccountKey:payment.payerAccountKey}]},select:{id:true},take:2});
+            if(legacyMatches.length===1)baselinePayerId=legacyMatches[0].id;
+            else if(legacyMatches.length>1&&!payerId)throw Error('历史付款账户对应多个公司账户，请明确选择实际付款账户');
+          }
+          const payer=await tx.financeAccountProfile.findFirst({where:{id:payerId||baselinePayerId||'missing'}});
+          assertPaymentAccountEligible(payer,{currency:payment.currency,payerEntity:payment.payerEntity});if(!payer)throw Error('付款账户不存在');
+          if(payerId&&baselinePayerId&&payerId!==baselinePayerId&&!(typeof details!=='string'&&details?.accountCorrectionReason?.trim()))throw new Error('修改实际付款账户必须填写原因');
+          await tx.financeAuditLog.create({data:{entityType:'PAYMENT_REQUEST',entityId:id,actorId:session.userId,action:payment.returnedAmount>0?'SUPPLEMENT_PAYMENT':'PAYMENT_EXECUTION',note:typeof details==='string'?null:details?.accountCorrectionReason,metadata:JSON.stringify({paidAmount:actualPaymentAmount,currency:payment.currency,originalAmount:payment.amount,actualPayerAccountId:payer.id})}});
+          await captureFinanceRevision(tx,'PAYMENT_REQUEST',id,session.userId);
+          await tx.paymentRequest.update({where:{id},data:{actualPayerSnapshot:JSON.stringify(payer),returnedAmount:0,version:{increment:1}}});
+        }
         const proofUrls = normalizeFinanceUrls(typeof details === "string" ? details : details?.proofUrls);
         const transactionNo = typeof details === "string" ? "" : details?.transactionNo?.trim() || "";
         const paidAtText = typeof details === "string" ? "" : details?.paidAt?.trim() || "";
@@ -373,7 +404,7 @@ export async function decideFinanceRequest(entityType: "BILLING_REQUEST" | "PAYM
         const changed = entityType === "PAYMENT_REQUEST" ? await tx.paymentRequest.updateMany({ where: expected, data: { status: "PAID", paidById: session.userId, paidAt, transactionNo, paymentProofUrls: JSON.stringify(proofUrls) } }) : await tx.expenseClaim.updateMany({ where: expected, data: { status: "PAID", paidAt, paymentProofUrls: JSON.stringify(proofUrls) } });
         if (changed.count !== 1) throw new Error("申请状态已变化，付款未写入。");
         await tx.financeAttachment.createMany({ data: proofUrls.map(fileUrl => ({ entityType, entityId: id, attachmentType: "PAYMENT_PROOF", fileUrl, uploadedById: session.userId })) });
-        await tx.reminder.create({ data: { title: entityType === "PAYMENT_REQUEST" ? "付款已完成" : "报销已完成", content: `你的${entityType === "PAYMENT_REQUEST" ? "付款申请" : "费用报销"}已付款，可在提交记录中查看并下载申请附件及付款凭证。\n[[href:/finance/workbench?tab=flows&${entityType === "PAYMENT_REQUEST" ? "focusPaymentRequest" : "focusExpenseClaim"}=${id}]]`, remindDate: now, type: "FINANCE_RESULT", targetId: entity.applicantId, createdById: session.userId } });
+        await tx.reminder.create({ data: { title: entityType === "PAYMENT_REQUEST" ? "付款已完成" : "报销已完成", content: `你的${entityType === "PAYMENT_REQUEST" ? "付款申请" : "费用报销"}已付款。${actualPaymentAmount!==undefined?`本次实际付款金额：${actualPaymentAmount.toFixed(2)}（币种见申请）。`:""}可在提交记录中查看并下载申请附件及付款凭证。\n[[href:/finance/workbench?tab=flows&${entityType === "PAYMENT_REQUEST" ? "focusPaymentRequest" : "focusExpenseClaim"}=${id}]]`, remindDate: now, type: "FINANCE_RESULT", targetId: entity.applicantId, createdById: session.userId } });
         await recordFinanceEvent(tx,entityType,id,session.userId,'PAID',comment,entity.status,'PAID');
       }
     });

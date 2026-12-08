@@ -1,4 +1,6 @@
 "use client";
+import { PaymentAccountSelector, PaymentAccountDetails, paymentAccountReasons, type AccountDetail } from "@/components/finance/PaymentAccountSelector";
+import { submitPaymentException, reviewPaymentException } from "@/actions/paymentExceptions";
 import { withdrawFinanceRequest, resubmitReconciliationBillingRequest } from "@/actions/financeResubmit";
 
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
@@ -55,6 +57,9 @@ export type FinanceObjectOption = {
   note?: string;
   swiftCode?: string;
   editable?: boolean;
+  canReceive?: boolean;
+  canPay?: boolean;
+  status?: string; legalEntity?: string;
   taxNumber?: string;
   address?: string;
   phone?: string;
@@ -62,9 +67,10 @@ export type FinanceObjectOption = {
   promoPlatforms?: string[];
   targetSites?: string[];
   affiliatePlatforms?: string[];
-  receivingAccounts?: Array<{ key: string; label: string }>;
+  receivingAccounts?: Array<{ key: string; label: string; currency?: string; legalEntityKey?: string | null; isContractAccount?: boolean }>;
 };
 export type FinanceProgressRow = {
+  version?: number; returnedAmount?: number; paymentExceptions?: Array<{id:string;type:string;status:string;amount:number;reason:string;submittedById?:string}>;
   timeline?: FinanceTimelineEvent[];
   id: string;
   applicantId?: string;
@@ -82,6 +88,8 @@ export type FinanceProgressRow = {
   attachmentUrls?: string[];
   items?: Array<{ description: string; period: string; quantity: number; unitPrice: number; amount: number; remark?: string | null; taxRate?: number | null; taxAmount?: number | null }>;
   paymentProofUrls?: string[];
+  payerEntityKey?: string | null; originalPayerDetails?: AccountDetail[]; actualPayerDetails?: AccountDetail[];
+  originalPayerLabel?: string; actualPayerLabel?: string; proofHistory?: Array<{url:string;label:string;state:string}>;
   invoiceUrls?: string[];
   paidAt?: string | null;
   transactionNo?: string | null;
@@ -98,6 +106,7 @@ export type FinanceProgressRow = {
   }>;
 };
 export type FinanceFlowHubData = {
+  canManagePayments?: boolean;
   approvalPolicies?: Partial<Record<"BILLING_REQUEST" | "PAYMENT_REQUEST" | "EXPENSE_CLAIM", {reviewRequired:boolean;defaultReviewerId:string|null;defaultProcessorId:string|null}>>;
   currentUserId?: string;
   currentUserIsAdmin?: boolean;
@@ -130,7 +139,7 @@ type SubmitKind = "BILLING" | "PAYMENT" | "EXPENSE" | "PROFILE";
 
 const profileLabels: Record<ProfileCategory, string> = {
   CUSTOMER_BILLING: "客户开票资料",
-  COMPANY_PAYER: "公司付款账户",
+  COMPANY_PAYER: "公司账户",
   SUPPLIER_PAYEE: "供应商收款账户",
   CHANNEL_PAYEE: "渠道商收款账户",
   AFFILIATE_PAYEE: "联盟商收款账户",
@@ -355,6 +364,7 @@ export function FinanceFlowHub({
             kind="PAYMENT_REQUEST"
             currentUserId={data.currentUserId}
             focusId={searchParams.get("focusPaymentRequest")}
+            payerAccounts={data.payerAccounts}
             rows={data.paymentProgress ?? []}
           />
         </>
@@ -453,6 +463,7 @@ function BillingForm({ data, disabled, onSubmit, initial }: FormProps) {
     ? data.contracts.filter((row) => row.customerId === customerId)
     : [];
   const selectedContract = contracts.find((row) => row.id === contractId);
+  useEffect(()=>{const options=(selectedContract?.receivingAccounts??[]).filter(a=>(!a.currency||a.currency===currency)&&(!selectedContract?.legalEntityKey||a.legalEntityKey===selectedContract.legalEntityKey));if(!options.some(a=>a.key===bankAccountKey))setBankAccountKey(options.find(a=>a.isContractAccount)?.key??options[0]?.key??"");},[contractId,currency,selectedContract,bankAccountKey]);
   const total = useMemo(
     () =>
       lines.reduce((sum, row) => {
@@ -527,7 +538,7 @@ function BillingForm({ data, disabled, onSubmit, initial }: FormProps) {
             setContractId(value);
             const contract = contracts.find((row) => row.id === value);
             setClientAddress(contract?.address ?? "");
-            setBankAccountKey(contract?.receivingAccounts?.[0]?.key ?? "");
+            setBankAccountKey((contract?.receivingAccounts ?? []).find(a=>a.currency===currency&&a.isContractAccount)?.key ?? (contract?.receivingAccounts ?? []).find(a=>a.currency===currency)?.key ?? "");
             setLines((rows) =>
               rows.map((row) => ({
                 ...row,
@@ -613,8 +624,8 @@ function BillingForm({ data, disabled, onSubmit, initial }: FormProps) {
                 {contractId ? "请选择收款账户" : "请先选择合同"}
               </option>
               {(selectedContract?.receivingAccounts ?? []).map((account) => (
-                <option key={account.key} value={account.key}>
-                  {account.label}
+                <option key={account.key} value={account.key} disabled={Boolean((account.currency&&account.currency!==currency)||(selectedContract?.legalEntityKey&&account.legalEntityKey!==selectedContract.legalEntityKey))}>
+                  {account.label}{account.isContractAccount ? "（合同账户）" : ""}{account.currency&&account.currency!==currency?"（币种不匹配）":""}{selectedContract?.legalEntityKey&&account.legalEntityKey!==selectedContract.legalEntityKey?"（公司不匹配）":""}
                 </option>
               ))}
             </select>
@@ -1059,13 +1070,13 @@ function PaymentForm({ data, disabled, onSubmit, initial }: FormProps) {
   }, [initial]);
   const payeeAccounts = data.payeeAccounts.filter((row) => isPayeeCategoryAllowed(form.category, row.accountType ?? ""));
   const selectedPayee = payeeAccounts.find((row) => row.id === form.payeeAccountId);
-  const payerAccounts = data.payerAccounts.filter((row) => !form.payerEntityId || (form.payerEntityId === "THRAIVE_HK" ? /thraive|香港|hong kong/i.test(`${row.subtitle ?? ""} ${row.legalEntityKey ?? ""}`) : /佛山|灵跃|foshan|lingyue/i.test(`${row.subtitle ?? ""} ${row.legalEntityKey ?? ""}`)));
+  const payerAccounts = data.payerAccounts;
+  useEffect(()=>{const selected=data.payerAccounts.find(a=>a.id===form.payerAccountId);if(selected&&paymentAccountReasons(selected,form.currency,form.payerEntityId).length)setForm(current=>({...current,payerAccountId:""}));},[form.currency,form.payerEntityId,form.payerAccountId,data.payerAccounts]);
   const errors = [!form.payerEntityId && "请选择付款主体", !form.payerAccountId && "请选择付款账户", reviewRequired && !form.reviewerId && "请选择审核人", !form.payeeName.trim() && "请填写收款对象", (!Number.isFinite(Number(form.amount)) || Number(form.amount) <= 0) && "请填写大于 0 的金额"].filter(Boolean) as string[];
   const patch = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }));
   const chooseEntity = (entityId: string) => {
-    const matching = data.payerAccounts.filter((row) => entityId === "THRAIVE_HK" ? /thraive|香港|hong kong/i.test(`${row.subtitle ?? ""} ${row.legalEntityKey ?? ""}`) : /佛山|灵跃|foshan|lingyue/i.test(`${row.subtitle ?? ""} ${row.legalEntityKey ?? ""}`));
-    const preferred = entityId === "THRAIVE_HK" ? matching.find((row) => /payoneer|payneer/i.test(`${row.label} ${row.bankName ?? ""}`)) : matching[0];
-    setForm((current) => ({ ...current, payerEntityId: entityId, payerAccountId: preferred?.id ?? matching[0]?.id ?? "" }));
+    const matching=data.payerAccounts.filter(account=>paymentAccountReasons(account,form.currency,entityId).length===0);
+    setForm(current=>({...current,payerEntityId:entityId,payerAccountId:matching[0]?.id??""}));
   };
   return (
     <FormGrid>
@@ -1103,12 +1114,7 @@ function PaymentForm({ data, disabled, onSubmit, initial }: FormProps) {
         setValue={chooseEntity}
         options={data.companyEntities}
       />
-      <SelectField
-        label="付款账户"
-        value={form.payerAccountId}
-        setValue={(v) => patch("payerAccountId", v)}
-        options={payerAccounts}
-      />
+<Field label="付款账户"><PaymentAccountSelector accounts={payerAccounts} currency={form.currency} entity={form.payerEntityId} value={form.payerAccountId} onChange={v=>patch("payerAccountId",v)}/></Field>
       <SelectField
         label="系统已有收款账户"
         value={form.payeeAccountId}
@@ -1379,6 +1385,7 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
   const [editingId, setEditingId] = useState("");
   const [manualAffiliate, setManualAffiliate] = useState(false);
   const emptyProfile = () => ({
+    canReceive: false, canPay: true,
     ownerObjectId: "",
     legalEntityKey: "",
     name: "",
@@ -1425,6 +1432,7 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
     setEditingId(row.id);
     setManualAffiliate(category === "AFFILIATE_PAYEE");
     setForm({
+      canReceive: row.canReceive ?? false, canPay: row.canPay ?? true,
       ownerObjectId: row.ownerObjectId ?? "",
       legalEntityKey: row.legalEntityKey ?? "",
       name: row.label,
@@ -1503,6 +1511,7 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
             </div>
             <button className="btn-secondary" onClick={() => setEditorOpen(false)}>取消</button>
           </div>
+          {category === "COMPANY_PAYER" && <fieldset className="mb-4 flex gap-6 text-sm"><legend className="mb-2 font-medium">账户用途（至少选择一项）</legend><label><input type="checkbox" checked={form.canReceive} onChange={e=>setForm(v=>({...v,canReceive:e.target.checked}))}/> 可收款</label><label><input type="checkbox" checked={form.canPay} onChange={e=>setForm(v=>({...v,canPay:e.target.checked}))}/> 可付款</label></fieldset>}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {usesSystemName ? (
               <SelectField
@@ -1587,6 +1596,7 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
                   accountHolderMobile: form.accountHolderMobile,
                   accountHolderEmail: form.accountHolderEmail,
                   note: form.note,
+                  canReceive: form.canReceive, canPay: form.canPay,
                   payerAccountKey: form.ownerObjectId || undefined,
                 });
                 if (saved) setEditorOpen(false);
@@ -1944,12 +1954,14 @@ function ProgressTable({
   currentUserId,
   reviewerOptions = [],
   focusId,
+  payerAccounts = [],
 }: {
   rows: FinanceProgressRow[];
   kind: "BILLING_REQUEST" | "PAYMENT_REQUEST" | "EXPENSE_CLAIM";
   currentUserId?: string;
   reviewerOptions?: FinanceObjectOption[];
   focusId?: string | null;
+  payerAccounts?: FinanceObjectOption[];
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(focusId ?? null);
@@ -2049,10 +2061,12 @@ function ProgressTable({
                       {document.label}
                     </a>
                   ))}
+                  {kind==="PAYMENT_REQUEST"&&row.status==="PAID"&&row.applicantId===currentUserId&&<button className="ml-3 font-medium text-brand-700" onClick={()=>setExpandedId(row.id)}>更新凭证／登记付款失败</button>}
                   <button type="button" className="ml-3 font-medium text-brand-700 hover:underline" onClick={() => setExpandedId(expandedId === row.id ? null : row.id)}>{expandedId === row.id ? "收起详情" : "查看详情与附件"}</button>
                 </td>
               </tr>
-{expandedId === row.id && kind !== "BILLING_REQUEST" && <tr><td colSpan={5} className="bg-slate-50/70 p-4"><dl className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2 xl:grid-cols-3">{row.details?.map((item) => <div key={item.label} className="min-w-0"><dt className="text-xs text-slate-600">{item.label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{item.value}</dd></div>)}<div><dt>付款日期</dt><dd>{row.paidAt ? new Date(row.paidAt).toLocaleDateString("zh-CN") : "—"}</dd></div><div><dt>交易流水号</dt><dd>{row.transactionNo || "—"}</dd></div></dl>{row.note && <p className="mt-3 whitespace-pre-wrap text-sm">备注：{row.note}</p>}<RequestDownloads row={row}/><FinanceRequestTimeline events={row.timeline} /></td></tr>}
+{expandedId === row.id && kind !== "BILLING_REQUEST" && <tr><td colSpan={5} className="bg-slate-50/70 p-4"><dl className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2 xl:grid-cols-3">{row.details?.map((item) => <div key={item.label} className="min-w-0"><dt className="text-xs text-slate-600">{item.label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{item.value}</dd></div>)}<div><dt>付款日期</dt><dd>{row.paidAt ? new Date(row.paidAt).toLocaleDateString("zh-CN") : "—"}</dd></div><div><dt>交易流水号</dt><dd>{row.transactionNo || "—"}</dd></div></dl>{kind === "PAYMENT_REQUEST" && row.applicantId===currentUserId && <PaymentLifecyclePanel row={row} accounts={payerAccounts} />}
+{row.note && <p className="mt-3 whitespace-pre-wrap text-sm">备注：{row.note}</p>}<RequestDownloads row={row}/><FinanceRequestTimeline events={row.timeline} /></td></tr>}
               {expandedId === row.id && kind === "BILLING_REQUEST" && (
                 <tr><td colSpan={5} className="bg-slate-50/70 p-4">
                   <div className="grid gap-3 text-xs text-slate-600 md:grid-cols-3">
@@ -2150,4 +2164,10 @@ function ProgressTable({
       </div>
     </section>
   );
+}
+
+export function PaymentLifecyclePanel({row,accounts,canReview=false}:{row:{id:string;status:string;currency:string;payerEntityKey?:string|null;originalPayerDetails?:AccountDetail[];actualPayerDetails?:AccountDetail[];originalPayerLabel?:string;actualPayerLabel?:string;proofHistory?:Array<{url:string;label:string;state:string}>;paidAt?:string|null;payerEntity?:string;originalPayerSnapshot?:string|null;actualPayerSnapshot?:string|null;version?:number;returnedAmount?:number;paymentExceptions?:Array<{id:string;type:string;status:string;amount:number;reason:string;submittedById?:string}>};accounts:FinanceObjectOption[];canReview?:boolean}){
+ const router=useRouter();const [open,setOpen]=useState(true),[mode,setMode]=useState('CORRECTION'),[reason,setReason]=useState(''),[account,setAccount]=useState(''),[proof,setProof]=useState(''),[date,setDate]=useState(row.status==='APPROVED'?new Date().toISOString().slice(0,10):(row.paidAt?.slice(0,10)||'')),[transaction,setTransaction]=useState(''),[amount,setAmount]=useState(''),[busy,setBusy]=useState(false),[uploading,setUploading]=useState(false),[error,setError]=useState('');
+ async function submit(){setBusy(true);setError('');try{const proofUrls=splitUrls(proof);const result=row.status==='APPROVED'?await decideFinanceRequest('PAYMENT_REQUEST',row.id,'PAID',{paidAt:date,transactionNo:transaction,proofUrls,actualPayerAccountId:account||undefined,accountCorrectionReason:reason}):await submitPaymentException({paymentRequestId:row.id,type:mode as 'CORRECTION'|'FAILED'|'REFUND',amount:amount?Number(amount):undefined,reason,proofUrls,actualPayerAccountId:account||undefined,transactionNo:transaction||undefined,paidAt:date||undefined,version:row.version??0});if(!result.ok)throw Error(result.error||'操作失败');setOpen(false);router.refresh();}catch(e){setError(e instanceof Error?e.message:'操作失败');}finally{setBusy(false);}}
+ return <section className="mt-4 space-y-3 rounded-lg border border-slate-200 p-4"><h4 className="font-medium">付款补正与人工登记</h4><PaymentAccountDetails title="申请时付款账户（历史快照）" details={row.originalPayerDetails}/><PaymentAccountDetails title="最近实际付款账户（历史快照）" details={row.actualPayerDetails}/>{row.proofHistory?.length ? <div className="space-y-1 text-sm"><p className="font-medium">付款凭证历史</p>{row.proofHistory.map((proof,i)=><p key={`${proof.url}-${i}`}><a href={proof.url} target="_blank" rel="noreferrer" className="text-brand-700 underline">{proof.label}</a> · {proof.state}</p>)}</div>:null}{row.paymentExceptions?.map(item=><div key={item.id} className="rounded bg-white p-3 text-sm"><p>{({CORRECTION:'资料补正',FAILED:'付款失败',REFUND:'退款'} as Record<string,string>)[item.type]||item.type} · {item.status} · {row.currency} {item.amount}</p><p>{item.reason}</p>{canReview&&item.status==='PENDING'&&<div className="mt-2 flex gap-2">{[true,false].map(approve=><button key={String(approve)} className="btn-secondary" disabled={busy} onClick={async()=>{const comment=window.prompt(approve?'确认异常原因':'拒绝原因');if(!comment)return;setBusy(true);try{const result=await reviewPaymentException({id:item.id,approve,comment});if(!result.ok)setError(result.error||'处理失败');else router.refresh();}finally{setBusy(false);}}}>{approve?'确认资金异常':'拒绝异常'}</button>)}</div>}</div>)}{['APPROVED','PAID'].includes(row.status)&&!row.paymentExceptions?.some(e=>e.status==='PENDING')&&<button className="btn-secondary" onClick={()=>setOpen(v=>!v)}>{row.status==='APPROVED'?'确认付款并核销':'更新凭证／登记付款失败'}</button>}{open&&<div className="grid gap-3 md:grid-cols-2">{row.status==='PAID'&&<label>处理类型<select className="input" value={mode} onChange={e=>setMode(e.target.value)}><option value="CORRECTION">账户／凭证补正（不变更金额）</option><option value="FAILED">人工登记付款失败</option><option value="REFUND">人工登记退款（支持部分）</option></select></label>}<label>实际付款账户<PaymentAccountSelector accounts={accounts} currency={row.currency} entity={row.payerEntityKey||row.payerEntity} value={account} onChange={setAccount} emptyLabel={`沿用原账户：${row.actualPayerLabel||row.originalPayerLabel||"历史未记录，请选择实际账户"}`}/></label>{row.status==='PAID'&&mode!=='CORRECTION'&&<label>异常金额<input className="input" type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)}/></label>}<label>付款日期<input className="input" type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><label>交易流水号<input className="input" value={transaction} onChange={e=>setTransaction(e.target.value)}/></label><label>修正／异常原因<textarea className="input" value={reason} onChange={e=>setReason(e.target.value)}/></label><AttachmentInput scope="PAYMENT" label="付款回单／异常凭证" value={proof} onChange={setProof} disabled={busy} onUploadingChange={setUploading}/><p className="text-xs text-slate-600 md:col-span-2">系统不会自动识别银行付款失败。人工登记失败／退款 → 财务复核 → 补付时可更换账户并上传新回单；旧回单留档。{row.returnedAmount?`本次待补付 ${row.currency} ${row.returnedAmount}`:''}</p><button className="btn-primary" disabled={busy||uploading} onClick={()=>void submit()}>提交处理</button></div>}{error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}</section>;
 }

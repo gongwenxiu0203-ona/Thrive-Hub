@@ -1,4 +1,5 @@
 "use server";
+import { receivingCompanyAccounts } from '@/lib/companyAccounts';
 import { retireUnpaidInvoiceReceivable } from '@/lib/invoiceVoidLifecycle';
 
 import { Prisma } from "@prisma/client";
@@ -142,6 +143,7 @@ export type InvoiceFormOptions = {
     customerId: string;
     contractNo: string;
     partyACompany: string;
+    legalEntityKey?: string | null;
     address: string;
     platforms: string[];
     targetSites: string[];
@@ -633,11 +635,17 @@ async function normalizedDraft(
   if (!clientName) throw new Error("客户名称不能为空");
 
   const selectedBankKey = cleanNullable(input.bankAccountKey);
+  const receivingDirectory = await receivingCompanyAccounts();
   const catalogueBank = selectedBankKey
-    ? invoiceBankAccountForKey(selectedBankKey)
+    ? receivingDirectory.find(account=>account.key===normalizeInvoiceBankKey(selectedBankKey)) ?? null
     : null;
   if (selectedBankKey && !catalogueBank) {
     throw new Error("所选收款账户不存在或已停用");
+  }
+  if(catalogueBank){
+    const companies=await prisma.contract.findMany({where:{id:{in:contractIds}},select:{partyBCompany:true}});
+    if(companies.some(c=>c.partyBCompany&&catalogueBank.legalEntityKey!==c.partyBCompany))throw new Error('收款账户必须属于开票公司');
+    if(!isMixedCurrency&&catalogueBank.currency!==(summaryCurrency==='RMB'?'CNY':summaryCurrency))throw new Error('收款账户币种与Invoice不一致');
   }
   // Persist only a trusted catalogue snapshot. Client-provided bank details
   // must never be able to replace beneficiary or account numbers.
@@ -707,6 +715,7 @@ export async function getInvoiceFormOptions(
         customerId: true,
         contractNo: true,
         partyA: true,
+        partyBCompany: true,
         partyAAddress: true,
         promoPlatform: true,
         targetSite: true,
@@ -731,13 +740,14 @@ export async function getInvoiceFormOptions(
     }),
   ]);
 
+  const receivingOptions = await receivingCompanyAccounts();
   return {
     customers,
     contracts: contracts.flatMap((contract) => {
       if (!contract.customerId) return [];
       const keys = parseStringList(contract.partyBBankAccounts);
       const bankAccounts = keys
-        .map(invoiceBankAccountForKey)
+        .map(key=>receivingOptions.find(a=>a.key===normalizeInvoiceBankKey(key)) ?? null)
         .filter((bank): bank is InvoiceBankAccount => Boolean(bank));
       return [
         {
@@ -745,6 +755,7 @@ export async function getInvoiceFormOptions(
           customerId: contract.customerId,
           contractNo: contract.contractNo,
           partyACompany: contract.partyA ?? "",
+          legalEntityKey: contract.partyBCompany,
           address: contract.partyAAddress ?? "",
           platforms: parseStringList(contract.promoPlatform),
           targetSites: parseStringList(contract.targetSite),
@@ -766,7 +777,7 @@ export async function getInvoiceFormOptions(
           ]
         : [],
     ),
-    bankAccounts: Object.values(INVOICE_BANK_ACCOUNTS),
+    bankAccounts: receivingOptions,
   };
 }
 
@@ -893,6 +904,7 @@ export async function getInvoiceReconciliationPrefill(
         contract: {
           select: {
             partyA: true,
+        partyBCompany: true,
             partyAAddress: true,
             partyBBankAccounts: true,
           },
@@ -1036,12 +1048,13 @@ export async function getInvoiceReconciliationPrefill(
       rows[0].periodEnd,
     );
     const primaryContract = rows[0].contract;
+    const receivingPrefill = await receivingCompanyAccounts();
     const bankKey =
       parseStringList(primaryContract.partyBBankAccounts).find((key) =>
-        Boolean(invoiceBankAccountForKey(key)),
+        receivingPrefill.some(a=>a.key===normalizeInvoiceBankKey(key)),
       ) ?? null;
     const bankSnapshot = bankKey
-      ? (invoiceBankAccountForKey(bankKey) ?? {})
+      ? (receivingPrefill.find(a=>a.key===normalizeInvoiceBankKey(bankKey)) ?? {})
       : {};
     const today = isoDate(new Date());
     const due = new Date(`${today}T00:00:00`);
