@@ -1,5 +1,6 @@
 "use server";
-import { receivingCompanyAccounts } from '@/lib/companyAccounts';
+import { receivingCompanyAccounts,companyAccountChoices } from '@/lib/companyAccounts';
+import {receivingAccountDisabledReasons} from '@/lib/receivingAccountRules';
 import { retireUnpaidInvoiceReceivable } from '@/lib/invoiceVoidLifecycle';
 
 import { Prisma } from "@prisma/client";
@@ -635,7 +636,7 @@ async function normalizedDraft(
   if (!clientName) throw new Error("客户名称不能为空");
 
   const selectedBankKey = cleanNullable(input.bankAccountKey);
-  const receivingDirectory = await receivingCompanyAccounts();
+  const receivingDirectory = await companyAccountChoices();
   const catalogueBank = selectedBankKey
     ? receivingDirectory.find(account=>account.key===normalizeInvoiceBankKey(selectedBankKey)) ?? null
     : null;
@@ -643,9 +644,9 @@ async function normalizedDraft(
     throw new Error("所选收款账户不存在或已停用");
   }
   if(catalogueBank){
+    const baseReasons=receivingAccountDisabledReasons(catalogueBank,{currency:isMixedCurrency?'MIXED':summaryCurrency,currencies:[...new Set(items.map(item=>item.currency))]});if(baseReasons.length)throw new Error(baseReasons.join('；'));
     const companies=await prisma.contract.findMany({where:{id:{in:contractIds}},select:{partyBCompany:true}});
-    if(companies.some(c=>c.partyBCompany&&catalogueBank.legalEntityKey!==c.partyBCompany))throw new Error('收款账户必须属于开票公司');
-    if(!isMixedCurrency&&catalogueBank.currency!==(summaryCurrency==='RMB'?'CNY':summaryCurrency))throw new Error('收款账户币种与Invoice不一致');
+    for(const company of companies){const reasons=receivingAccountDisabledReasons(catalogueBank,{currency:isMixedCurrency?'MIXED':summaryCurrency,currencies:[...new Set(items.map(item=>item.currency))],legalEntityKey:company.partyBCompany});if(reasons.length)throw new Error(reasons.join('；'));}
   }
   // Persist only a trusted catalogue snapshot. Client-provided bank details
   // must never be able to replace beneficiary or account numbers.
@@ -740,7 +741,7 @@ export async function getInvoiceFormOptions(
     }),
   ]);
 
-  const receivingOptions = await receivingCompanyAccounts();
+  const receivingOptions = await companyAccountChoices();
   return {
     customers,
     contracts: contracts.flatMap((contract) => {

@@ -2413,6 +2413,11 @@ model FinanceAttachment {
 }
 
 model FinanceAccountProfile {
+  supportedCurrencies String @default("[]")
+  sortCode String?
+  iban String?
+  bic String?
+  beneficiary String?
   canReceive Boolean @default(false)
   canPay Boolean @default(true)
   id              String   @id @default(cuid())

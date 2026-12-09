@@ -1,4 +1,5 @@
 "use server";
+import {COMMON_ACCOUNT_CURRENCIES} from '@/lib/accountCurrencies';
 import {assertPaymentAccountEligible} from '@/lib/paymentAccountRules';
 import {validatedInvoiceReceivingNote} from '@/lib/billingReceivingAccount';
 
@@ -199,7 +200,7 @@ export async function saveCustomerBillingProfile(input: { customerId: string; na
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : "保存开票资料失败。" }; }
 }
 
-export async function saveFinanceAccountProfile(input: { id?: string; name: string; accountType: string; legalEntity: string; legalEntityKey?: string; accountName: string; bankName?: string; accountNumber: string; currency?: string; country?: string; swiftCode?: string; bankAddress?: string; payeeAddress?: string; routingNumber?: string; bankAccountType?: string; accountHolderType?: string; accountHolderMobile?: string; accountHolderEmail?: string; note?: string; payerAccountKey?: string; attachmentUrls?: string[]; isDefault?: boolean; canReceive?: boolean; canPay?: boolean }) {
+export async function saveFinanceAccountProfile(input: { supportedCurrencies?: string[]; sortCode?: string; iban?: string; bic?: string; beneficiary?: string; id?: string; name: string; accountType: string; legalEntity: string; legalEntityKey?: string; accountName: string; bankName?: string; accountNumber: string; currency?: string; country?: string; swiftCode?: string; bankAddress?: string; payeeAddress?: string; routingNumber?: string; bankAccountType?: string; accountHolderType?: string; accountHolderMobile?: string; accountHolderEmail?: string; note?: string; payerAccountKey?: string; attachmentUrls?: string[]; isDefault?: boolean; canReceive?: boolean; canPay?: boolean }) {
   try {
     const session = await requireSession();
     await requireFeaturePermission(session, "finance.profiles", "MANAGE");
@@ -207,7 +208,11 @@ export async function saveFinanceAccountProfile(input: { id?: string; name: stri
     const legalEntity = cleanText(input.legalEntity);
     const legalEntityKey = input.legalEntityKey?.trim() || null;
     if (legalEntityKey && (!["COMPANY_PAYER", "COMPANY_BANK"].includes(input.accountType) || !Object.hasOwn(PARTY_B_COMPANIES, legalEntityKey))) return { ok: false, error: "请选择有效的公司签约主体" };
-    const currency = cleanCurrency(input.currency || (["CUSTOMER_BILLING", "COMPANY_PAYER", "SUPPLIER_PAYEE", "EMPLOYEE_REIMBURSEMENT"].includes(input.accountType) ? "CNY" : "USD"));
+    if(input.supportedCurrencies!==undefined&&(!Array.isArray(input.supportedCurrencies)||input.supportedCurrencies.length>COMMON_ACCOUNT_CURRENCIES.length||input.supportedCurrencies.some(c=>typeof c!=='string')))throw new Error('支持货币格式无效');
+    const supportedCurrencies = input.supportedCurrencies===undefined?undefined:[...new Set(input.supportedCurrencies.map(c=>cleanCurrency(c)==='RMB'?'CNY':cleanCurrency(c)))];
+    if(supportedCurrencies?.some(c=>!COMMON_ACCOUNT_CURRENCIES.includes(c)))throw new Error('不支持的币种');
+    if(['COMPANY_BANK','COMPANY_PAYER'].includes(input.accountType)&&supportedCurrencies!==undefined&&!supportedCurrencies.length)throw new Error('公司账户至少选择一种可收付款货币');
+    const currency = cleanCurrency(supportedCurrencies?.[0] || input.currency || (["CUSTOMER_BILLING", "COMPANY_PAYER", "SUPPLIER_PAYEE", "EMPLOYEE_REIMBURSEMENT"].includes(input.accountType) ? "CNY" : "USD"));
     if (!input.name.trim() || !legalEntity || !input.accountName.trim() || (!accountNumber && input.accountType !== "CUSTOMER_BILLING") || !currency) return { ok: false, error: input.accountType === "CUSTOMER_BILLING" ? "请完整填写资料名称、发票抬头和币种。" : "请完整填写账户名称、主体、户名、账号和币种。" };
     const holderType = input.accountHolderType?.trim().toLowerCase() || null;
     const holderMobile = input.accountHolderMobile?.trim() || null;
@@ -231,7 +236,7 @@ export async function saveFinanceAccountProfile(input: { id?: string; name: stri
         .join(" / ") || null;
       const data = { name: cleanText(input.name), accountType: input.accountType || "COMPANY_BANK", legalEntity, accountName: cleanText(input.accountName), bankName: input.bankName ? cleanText(input.bankName) : null, accountNumber, currency, country: input.country?.trim().toUpperCase() || null, swiftCode: normalizedSwiftCode, bankAddress: input.bankAddress ? cleanText(input.bankAddress) : null, payeeAddress: input.payeeAddress ? cleanText(input.payeeAddress) : null, routingNumber: input.routingNumber?.trim() || null, bankAccountType: input.bankAccountType?.trim() || null, note: input.note?.trim() || null, payerAccountKey: input.payerAccountKey?.trim() || null, attachmentUrls: JSON.stringify(normalizeFinanceUrls(input.attachmentUrls)), isDefault: !!input.isDefault };
       if(['COMPANY_PAYER','COMPANY_BANK'].includes(input.accountType)&&input.canReceive===false&&input.canPay===false)throw new Error('公司账户至少启用一种用途');
-      const linkedData = { ...data, canReceive: input.canReceive, canPay: input.canPay,
+      const linkedData = { ...data, supportedCurrencies: supportedCurrencies===undefined?undefined:JSON.stringify([...new Set(supportedCurrencies)]), sortCode:input.sortCode?.trim(), iban:input.iban?.trim().toUpperCase(), bic:input.bic?.trim().toUpperCase(), beneficiary:input.beneficiary?.trim(), canReceive: input.canReceive, canPay: input.canPay,
         attachmentUrls: input.attachmentUrls === undefined ? undefined : data.attachmentUrls,
         isDefault: input.isDefault === undefined ? undefined : data.isDefault,
         payerAccountKey: input.payerAccountKey === undefined ? undefined : data.payerAccountKey,

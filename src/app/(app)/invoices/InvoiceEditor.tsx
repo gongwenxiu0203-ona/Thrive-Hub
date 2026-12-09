@@ -1,6 +1,7 @@
 "use client";
+import {receivingAccountDisabledReasons} from '@/lib/receivingAccountRules';
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -414,7 +415,9 @@ export function InvoiceEditor({
   const mixedCurrency = currencies.length > 1;
   const summaryCurrency = mixedCurrency ? "MIXED" : currencies[0] || "USD";
   const companyKeys = new Set(selectedContracts.map(c=>c.legalEntityKey).filter(Boolean));
-  const receivingChoices = options.bankAccounts.filter(a=>(!a.currency || summaryCurrency==="MIXED" || a.currency===(summaryCurrency==="RMB"?"CNY":summaryCurrency)) && (!companyKeys.size || !a.legalEntityKey || companyKeys.has(a.legalEntityKey)));
+  const receivingChoices = options.bankAccounts;
+  const receivingReasons=(account:typeof options.bankAccounts[number])=>[...new Set([...companyKeys].flatMap(key=>receivingAccountDisabledReasons(account,{currency:summaryCurrency,currencies,legalEntityKey:key}))) ,...(!companyKeys.size?['请先选择有效开票主体']:[])].join('；');
+  useEffect(()=>{if(status==="ISSUED")return;const allowed=options.bankAccounts.filter(account=>!receivingReasons(account));const current=allowed.find(account=>account.key===bankAccountKey);const preferred=current??allowed.find(account=>selectedContracts.some(contract=>contract.bankAccounts?.some(bank=>bank.key===account.key)))??allowed[0];setBankAccountKey(preferred?.key??"");setBankSnapshot(preferred??null);},[options.bankAccounts,summaryCurrency,currencies.join(','),selectedContracts.map(contract=>contract.id).join(","),bankAccountKey,status]);
   const summaryPeriodType = items[0]?.periodType || "MONTH";
   const summaryPeriodLabel = items[0]?.periodLabel || "";
 
@@ -720,7 +723,7 @@ export function InvoiceEditor({
     beneficiary?: string;
     bankName?: string;
     bankAddress?: string;
-    swiftCode?: string;
+    swiftCode?: string; sortCode?:string; iban?:string; bic?:string; routingNumber?:string; supportedCurrencies?:string[];
     accountNo?: string;
   } | null;
 
@@ -1199,8 +1202,8 @@ export function InvoiceEditor({
                   </option>
                   {bankAccountKey && !receivingChoices.some(a=>a.key===bankAccountKey) && <option value={bankAccountKey}>历史账户（重新开具前请选择有效同公司、同币种账户）</option>}
                   {receivingChoices.map((account) => (
-                    <option key={account.key} value={account.key}>
-                      {account.label}
+                    <option key={account.key} value={account.key} disabled={Boolean(receivingReasons(account))}>
+                      {account.label}{receivingReasons(account)?`（${receivingReasons(account)}）`:""}
                       {selectedContracts.some((contract) =>
                         contract.bankAccounts?.some(
                           (item) => item.key === account.key,
@@ -1216,7 +1219,7 @@ export function InvoiceEditor({
                 <dl className="grid gap-x-4 gap-y-2 rounded-lg bg-[#faf8ff] p-3 text-xs sm:grid-cols-2">
                   <BankInfo label="收款人" value={bank.beneficiary} />
                   <BankInfo label="银行" value={bank.bankName} />
-                  <BankInfo label="SWIFT" value={bank.swiftCode} />
+                  <BankInfo label="SWIFT" value={bank.swiftCode} /><BankInfo label="Sort Code" value={bank.sortCode}/><BankInfo label="Routing Number" value={bank.routingNumber}/><BankInfo label="IBAN" value={bank.iban}/><BankInfo label="BIC" value={bank.bic}/><BankInfo label="支持货币" value={bank.supportedCurrencies?.join("、")}/>
                   <BankInfo label="账号" value={bank.accountNo} />
                 </dl>
               )}
@@ -1545,7 +1548,7 @@ function InvoicePreview({
     beneficiary?: string;
     bankName?: string;
     bankAddress?: string;
-    swiftCode?: string;
+    swiftCode?: string; sortCode?:string; iban?:string; bic?:string; routingNumber?:string; supportedCurrencies?:string[];
     accountNo?: string;
   } | null;
 }) {

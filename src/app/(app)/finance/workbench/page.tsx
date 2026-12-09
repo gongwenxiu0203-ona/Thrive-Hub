@@ -7,7 +7,7 @@ import { resolveUserPermission } from "@/lib/permissionResolver";
 import { isStaff } from "@/lib/permissions";
 import { financePayeeDetails } from "@/lib/financePayee";
 import { paymentTypeLabel } from "@/lib/financePaymentLabels";
-import { receivingCompanyAccounts, companyAccountEntityKey } from "@/lib/companyAccounts";
+import { companyAccountChoices, companyAccountEntityKey } from "@/lib/companyAccounts";
 import { FinanceWorkbenchClient } from "./FinanceWorkbenchClient";
 import { resolveDomesticBillingDetails } from "@/lib/domesticBillingDetails";
 import { FinanceFlowHub, type ProfileCategory } from "./FinanceFlowHub";
@@ -120,7 +120,7 @@ export default async function FinanceWorkbenchPage({
   }>;
 }) {
   const session = await requireSession();
-  const receivingAccounts = await receivingCompanyAccounts();
+  const receivingAccounts = await companyAccountChoices();
   const params = await searchParams;
   const focusedBillingRequestId = params.focusBillingRequest;
   if (!isStaff(session.role)) redirect("/finance");
@@ -586,7 +586,8 @@ export default async function FinanceWorkbenchPage({
     const profile=companyPaymentAccounts.find(a=>a.id===(saved.id??old.payerProfileId)||!!record?.payerAccountKey&&(a.payerAccountKey===record.payerAccountKey||a.id===record.payerAccountKey));
     const hasSnapshot=!!saved.accountName;const hasEmbedded=!!old.payerAccountName;
     const value=(field:string,legacy:string)=>String((hasSnapshot?saved[field]:hasEmbedded?old[legacy]:(profile as unknown as Record<string,unknown>|undefined)?.[field])??'未记录');
-    return [{label:'付款主体',value:record?.payerEntity??'未记录'},{label:'账户名称',value:hasSnapshot?String(saved.name??'未记录'):hasEmbedded?'原申请付款账户':profile?.name??'未记录'},{label:'户名',value:value('accountName','payerAccountName')},{label:'银行／平台',value:value('bankName','payerBankName')},{label:'账号',value:value('accountNumber','payerAccountNumber')},{label:'币种',value:String(saved.currency??record?.currency??'未记录')},{label:'SWIFT',value:value('swiftCode','payerSwiftCode')},{label:'资料来源',value:hasSnapshot?'原操作保存的账户快照':hasEmbedded?'原申请保存的付款账户信息；未保存字段显示未记录':profile?'原申请仅关联账户，展示当前目录资料，不代表历史快照':'原申请未保存具体付款账户，无法还原，请手动选择实际付款账户'}];
+    const beneficiary=value('beneficiary','payerBeneficiary');
+    return [{label:'付款主体',value:record?.payerEntity??'未记录'},{label:'账户名称',value:hasSnapshot?String(saved.name??'未记录'):hasEmbedded?'原申请付款账户':profile?.name??'未记录'},{label:'户名',value:value('accountName','payerAccountName')},{label:'受益人 BENEFICIARY',value:beneficiary==='未记录'?value('accountName','payerAccountName'):beneficiary},{label:'银行名称 Bank Name',value:value('bankName','payerBankName')},{label:'账号',value:value('accountNumber','payerAccountNumber')},{label:'付款币种',value:record?.currency??'未记录'},{label:'SWIFT',value:value('swiftCode','payerSwiftCode')},{label:'Sort code',value:value('sortCode','payerSortCode')},{label:'路由 ABA',value:value('routingNumber','payerRoutingNumber')},{label:'IBAN',value:value('iban','payerIban')},{label:'BIC',value:value('bic','payerBic')},{label:'资料来源',value:hasSnapshot?'原操作保存的账户快照':hasEmbedded?'原申请保存的付款账户信息；未保存字段显示未记录':profile?'原申请仅关联账户，展示当前目录资料，不代表历史快照':'原申请未保存具体付款账户，无法还原，请手动选择实际付款账户'}];
   }
   const visibleExpenseIds = [...new Set([...expenseClaims,...myExpenseClaims].map((row) => row.id))];
   const historyScope = [{entityType:"BILLING_REQUEST",entityId:{in:visibleBillingIds}}, {entityType:"PAYMENT_REQUEST",entityId:{in:visiblePaymentIds}}, {entityType:"EXPENSE_CLAIM",entityId:{in:visibleExpenseIds}}];
@@ -634,7 +635,7 @@ export default async function FinanceWorkbenchPage({
     }),
   ]);
   const companyPaymentAccounts=await prisma.financeAccountProfile.findMany({where:{accountType:{in:['COMPANY_BANK','COMPANY_PAYER']}},orderBy:[{isDefault:'desc'},{name:'asc'}]});
-  const payerAccountOptions=companyPaymentAccounts.map(a=>({id:a.id,label:a.name,accountName:a.accountName,accountNumber:a.accountNumber,bankName:a.bankName??undefined,currency:a.currency,canPay:a.canPay,canReceive:a.canReceive,status:a.status,legalEntity:a.legalEntity,accountType:a.accountType,legalEntityKey:companyAccountEntityKey(a)??undefined,subtitle:a.legalEntity}));
+  const payerAccountOptions=companyPaymentAccounts.map(a=>({id:a.id,label:a.name,accountName:a.accountName,accountNumber:a.accountNumber,bankName:a.bankName??undefined,currency:a.currency,supportedCurrencies:parseStringList(a.supportedCurrencies),sortCode:a.sortCode??undefined,iban:a.iban??undefined,bic:a.bic??undefined,beneficiary:a.beneficiary??undefined,swiftCode:a.swiftCode??undefined,routingNumber:a.routingNumber??undefined,canPay:a.canPay,canReceive:a.canReceive,status:a.status,legalEntity:a.legalEntity,accountType:a.accountType,legalEntityKey:companyAccountEntityKey(a)??undefined,subtitle:a.legalEntity}));
   const stepsFor = (entityType: string, entityId: string) =>
     approvalSteps
       .filter(
@@ -1012,6 +1013,7 @@ export default async function FinanceWorkbenchPage({
                     affiliatePlatforms: parseStringList(contract.coopChannels),
                     receivingAccounts: [...receivingAccounts].sort((a,b)=>Number(parseStringList(contract.partyBBankAccounts).some(k=>(invoiceBankAccountForKey(k)?.key??k)===b.key))-Number(parseStringList(contract.partyBBankAccounts).some(k=>(invoiceBankAccountForKey(k)?.key??k)===a.key)))
                       .map((account) => ({
+                        ...account,
                         key: account.key,
                         label: account.label,
                         currency: account.currency,
@@ -1085,6 +1087,11 @@ export default async function FinanceWorkbenchPage({
                     })),
                   ),
                   ...financeAccounts.map((account) => ({
+                    supportedCurrencies:parseStringList(account.supportedCurrencies),
+                    sortCode:account.sortCode??undefined,
+                    iban:account.iban??undefined,
+                    bic:account.bic??undefined,
+                    beneficiary:account.beneficiary??undefined,
                     canReceive: account.canReceive,
                     canPay: account.canPay,
                     ownerObjectId: account.payerAccountKey ?? undefined,

@@ -1,5 +1,12 @@
 # Thrive Hub Handover
 
+## 2026-12-08 公司账户多币种与 Invoice 银行字段（2026-12-09授权发布）
+
+- 用户已明确确认新增结构：FinanceAccountProfile 新增 supportedCurrencies、sortCode、iban、bic、beneficiary；迁移 20261208100000_company_account_currency_details 仅五个 ADD COLUMN，无删除。执行前 verified 备份 backups/account-bank-fields-before-1796721442874.db；本地主库83迁移最新，88张业务表旧列逐行一致、integrity=ok。
+- 公司账户增加常用32币种多选和 Bank Name/Sort code/ABA/IBAN/BIC/BENEFICIARY；统一前后端收付款校验，全部账户可见且标注用途、停用、币种、主体等不可选原因。多币种 Invoice 校验每种实际明细币种，不以 MIXED 绕过。
+- 新建、草稿、旧开票申请续开读取最新可信账户目录，合同账户优先但允许其他合适账户；已开具历史快照不变。Invoice 编辑器、下载PDF及邮件PDF同步新增字段和支持币种，开票公司与受益人分开。
+- 验证：独立 TypeScript、完整 npm run build（88/88页、exit0）、账户实际保存、隔离SQLite Invoice新建/修改/旧申请/历史保留/混合币种测试通过；PDF生成及渲染检查通过。构建使用既有外置测试项目库，飞书发送禁用。2026-12-09用户授权commit/push并由其手动部署；生产仍需本次新增迁移。发布前只读生产核对：版本5adb30e，最新每日备份2026-12-09 03:01:51 +0800、integrity=ok。未代部署。
+
 ## 2026-12-07 公司账户统一与付款异常处理（待用户手动部署）
 
 - 2026-12-08用户授权全部修改commit/push、由用户手动部署。发布前完整npm run build通过，复审修复后最终next build也通过（88/88页、exit0）；独立类型及专项回归检查通过。仅28个功能/迁移/初始化/测试/交接文件纳入提交，私有配置和演示种子不提交。生产只读当前23cbd72、PM2 online，最近备份2026-12-08 03:01:54 +0800 integrity=ok，未代部署。

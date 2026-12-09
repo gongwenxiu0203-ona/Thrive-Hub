@@ -1,4 +1,7 @@
 export type InvoiceBankAccount = {
+  issuerName?: string;
+  routingNumber?: string;
+  supportedCurrencies?: string[]; status?: string; canReceive?: boolean; sortCode?: string; iban?: string; bic?: string;
   currency?: string;
   legalEntityKey?: string | null;
   key: string;

@@ -24,11 +24,14 @@ function parseBankSnapshot(value: string): InvoicePdfData["bankSnapshot"] {
     const text = (key: string) =>
       typeof source[key] === "string" ? source[key] as string : null;
     return {
+      supportedCurrencies: Array.isArray(source.supportedCurrencies) ? (source.supportedCurrencies as unknown[]).filter((value): value is string => typeof value === "string" && /^[A-Z]{3}$/.test(value)) : undefined,
+      issuerName: text("issuerName"),
       beneficiary: text("beneficiary"),
       bankName: text("bankName"),
       bankAddress: text("bankAddress"),
       swiftCode: text("swiftCode"),
       accountNo: text("accountNo"),
+      sortCode: text("sortCode"), routingNumber: text("routingNumber"), iban: text("iban"), bic: text("bic"),
     };
   } catch {
     return {};

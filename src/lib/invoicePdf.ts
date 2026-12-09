@@ -26,11 +26,14 @@ export type InvoicePdfData = {
   totalAmount: number;
   currencyTotals?: Array<{ currency: string; amount: number }>;
   bankSnapshot: {
+    supportedCurrencies?: string[];
+    issuerName?: string | null;
     beneficiary?: string | null;
     bankName?: string | null;
     bankAddress?: string | null;
     swiftCode?: string | null;
     accountNo?: string | null;
+    sortCode?: string | null; routingNumber?: string | null; iban?: string | null; bic?: string | null;
   };
   terms?: string | null;
   items: InvoicePdfItem[];

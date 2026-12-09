@@ -1,5 +1,6 @@
 "use client";
-import { PaymentAccountSelector, PaymentAccountDetails, paymentAccountReasons, type AccountDetail } from "@/components/finance/PaymentAccountSelector";
+import {receivingAccountDisabledReasons} from '@/lib/receivingAccountRules';
+import { BANK_ACCOUNT_FIELD_LABELS, PaymentAccountSelector, PaymentAccountDetails, paymentAccountReasons, type AccountDetail } from "@/components/finance/PaymentAccountSelector";
 import { submitPaymentException, reviewPaymentException } from "@/actions/paymentExceptions";
 import { withdrawFinanceRequest, resubmitReconciliationBillingRequest } from "@/actions/financeResubmit";
 
@@ -7,6 +8,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, ty
 import { useRouter, useSearchParams } from "next/navigation";
 import { getFinanceRequestEditData, resubmitManualBillingRequest, resubmitSupplierPaymentRequest, resubmitEmployeeExpenseClaim } from "@/actions/financeResubmit";
 import { PARTY_B_COMPANIES } from "@/lib/partyB";
+import { COMMON_ACCOUNT_CURRENCIES } from "@/lib/accountCurrencies";
 import { financePayeeDetails, isPayeeCategoryAllowed } from "@/lib/financePayee";
 import {
   ArrowLeft,
@@ -56,6 +58,7 @@ export type FinanceObjectOption = {
   bankAccountType?: string;
   note?: string;
   swiftCode?: string;
+  sortCode?: string; iban?: string; bic?: string; beneficiary?: string; supportedCurrencies?: string[];
   editable?: boolean;
   canReceive?: boolean;
   canPay?: boolean;
@@ -67,7 +70,7 @@ export type FinanceObjectOption = {
   promoPlatforms?: string[];
   targetSites?: string[];
   affiliatePlatforms?: string[];
-  receivingAccounts?: Array<{ key: string; label: string; currency?: string; legalEntityKey?: string | null; isContractAccount?: boolean }>;
+  receivingAccounts?: Array<{ key: string; label: string; currency?: string; legalEntityKey?: string | null; isContractAccount?: boolean; supportedCurrencies?:string[]; status?:string; canReceive?:boolean; bankName?:string; beneficiary?:string; accountNo?:string; swiftCode?:string; sortCode?:string; routingNumber?:string; iban?:string; bic?:string; bankAddress?:string }>;
 };
 export type FinanceProgressRow = {
   version?: number; returnedAmount?: number; paymentExceptions?: Array<{id:string;type:string;status:string;amount:number;reason:string;submittedById?:string}>;
@@ -145,7 +148,7 @@ const profileLabels: Record<ProfileCategory, string> = {
   AFFILIATE_PAYEE: "联盟商收款账户",
   EMPLOYEE_REIMBURSEMENT: "个人报销账户",
 };
-const ACCOUNT_CURRENCIES = ["CNY", "USD", "HKD", "EUR", "GBP", "JPY", "CAD", "AUD", "NZD", "SGD", "CHF", "AED", "INR", "KRW", "THB", "MYR", "PHP", "IDR", "TWD", "VND", "BRL", "MXN", "ZAR", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "TRY", "SAR", "ILS"];
+const ACCOUNT_CURRENCIES: readonly string[] = COMMON_ACCOUNT_CURRENCIES;
 const emptyLine = () => ({
   key: crypto.randomUUID(),
   feeType: "MONTHLY_FEE",
@@ -463,7 +466,7 @@ function BillingForm({ data, disabled, onSubmit, initial }: FormProps) {
     ? data.contracts.filter((row) => row.customerId === customerId)
     : [];
   const selectedContract = contracts.find((row) => row.id === contractId);
-  useEffect(()=>{const options=(selectedContract?.receivingAccounts??[]).filter(a=>(!a.currency||a.currency===currency)&&(!selectedContract?.legalEntityKey||a.legalEntityKey===selectedContract.legalEntityKey));if(!options.some(a=>a.key===bankAccountKey))setBankAccountKey(options.find(a=>a.isContractAccount)?.key??options[0]?.key??"");},[contractId,currency,selectedContract,bankAccountKey]);
+  useEffect(()=>{const options=(selectedContract?.receivingAccounts??[]).filter(a=>!receivingAccountDisabledReasons(a,{currency,legalEntityKey:selectedContract?.legalEntityKey}).length);if(!options.some(a=>a.key===bankAccountKey))setBankAccountKey(options.find(a=>a.isContractAccount)?.key??options[0]?.key??"");},[contractId,currency,selectedContract,bankAccountKey]);
   const total = useMemo(
     () =>
       lines.reduce((sum, row) => {
@@ -613,7 +616,7 @@ function BillingForm({ data, disabled, onSubmit, initial }: FormProps) {
           </>
         )}
         {type === "INVOICE" && (
-          <Field label="收款账户（必填）">
+          <><Field label="收款账户（必填）">
             <select
               className="input"
               value={bankAccountKey}
@@ -624,12 +627,12 @@ function BillingForm({ data, disabled, onSubmit, initial }: FormProps) {
                 {contractId ? "请选择收款账户" : "请先选择合同"}
               </option>
               {(selectedContract?.receivingAccounts ?? []).map((account) => (
-                <option key={account.key} value={account.key} disabled={Boolean((account.currency&&account.currency!==currency)||(selectedContract?.legalEntityKey&&account.legalEntityKey!==selectedContract.legalEntityKey))}>
-                  {account.label}{account.isContractAccount ? "（合同账户）" : ""}{account.currency&&account.currency!==currency?"（币种不匹配）":""}{selectedContract?.legalEntityKey&&account.legalEntityKey!==selectedContract.legalEntityKey?"（公司不匹配）":""}
+                <option key={account.key} value={account.key} disabled={receivingAccountDisabledReasons(account,{currency,legalEntityKey:selectedContract?.legalEntityKey}).length>0}>
+                  {account.label}{account.isContractAccount ? "（合同账户）" : ""}{receivingAccountDisabledReasons(account,{currency,legalEntityKey:selectedContract?.legalEntityKey}).length?`（${receivingAccountDisabledReasons(account,{currency,legalEntityKey:selectedContract?.legalEntityKey}).join('；')}）`:''}
                 </option>
               ))}
             </select>
-          </Field>
+          </Field>{(()=>{const selected=selectedContract?.receivingAccounts?.find(a=>a.key===bankAccountKey);if(!selected)return null;return <PaymentAccountDetails title="所选收款账户" details={[{label:"收款人",value:selected.beneficiary||"未配置"},{label:"开户银行／银行名称 Bank Name",value:selected.bankName||"未配置"},{label:"银行账号",value:selected.accountNo||"未配置"},...(["swiftCode","sortCode","routingNumber","iban","bic","bankAddress"] as const).map(key=>({label:BANK_ACCOUNT_FIELD_LABELS[key],value:selected[key]||"未配置"})),{label:"支持货币",value:selected.supportedCurrencies?.join("、")||selected.currency||"未配置"}]}/>;})()}</>
         )}
       </div>
       {type === "INVOICE" && (
@@ -1392,7 +1395,7 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
     accountName: "",
     accountNumber: "",
     bankName: "",
-    swiftCode: "",
+    swiftCode: "", sortCode: "", iban: "", bic: "", beneficiary: "", supportedCurrencies: "",
     bankAddress: "",
     payeeAddress: "",
     routingNumber: "",
@@ -1439,7 +1442,7 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
       accountName: row.accountName ?? "",
       accountNumber: row.accountNumber ?? "",
       bankName: row.bankName ?? "",
-      swiftCode: row.swiftCode ?? row.taxNumber ?? "",
+      swiftCode: row.swiftCode ?? row.taxNumber ?? "", sortCode: row.sortCode??"", iban:row.iban??"", bic:row.bic??"", beneficiary:row.beneficiary??"", supportedCurrencies:(row.supportedCurrencies??[row.currency??"CNY"]).join(","),
       bankAddress: row.bankAddress ?? row.address ?? "",
       payeeAddress: row.payeeAddress ?? "",
       routingNumber: row.routingNumber ?? "",
@@ -1543,7 +1546,7 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
                 </div>
               </Field>
             ) : (
-              <TextField label={category === "AFFILIATE_PAYEE" ? "联盟商名称" : "资料名称"} value={form.name} setValue={(value) => patch("name", value)} />
+              <><TextField label={category === "AFFILIATE_PAYEE" ? "联盟商名称" : "资料名称"} value={form.name} setValue={(value) => patch("name", value)} />{category==="COMPANY_PAYER"&&<fieldset className="col-span-full"><legend className="mb-2 text-sm">可收付款货币（可多选，至少一项）</legend><details className="relative max-w-xl rounded-md border border-slate-300 bg-white"><summary className="cursor-pointer px-3 py-2 text-sm">{(form.supportedCurrencies||form.currency).split(",").join("、")} · 点击选择货币</summary><div className="grid max-h-52 grid-cols-3 gap-3 overflow-y-auto border-t border-slate-200 p-3 sm:grid-cols-4">{ACCOUNT_CURRENCIES.map(code=><label key={code} className="text-sm"><input type="checkbox" disabled={(form.supportedCurrencies||form.currency).split(",").length===1&&(form.supportedCurrencies||form.currency).split(",").includes(code)} checked={(form.supportedCurrencies||form.currency).split(",").includes(code)} onChange={e=>{const old=(form.supportedCurrencies||form.currency).split(",");const next=e.target.checked?[...new Set([...old,code])]:old.filter(v=>v!==code);setForm(v=>({...v,supportedCurrencies:next.join(","),currency:next[0]||v.currency}));}}/> {code}</label>)}</div></details></fieldset>}</>
             )}
             {category === "AFFILIATE_PAYEE" ? <>
               <TextField label="Bank Country/Region 银行所在国家或地区" value={form.country} setValue={(value) => patch("country", value)} />
@@ -1560,12 +1563,12 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
               <Field label="Beneficiary Address 账户持有人地址和邮政编码"><textarea className="input min-h-20" value={form.payeeAddress} onChange={(event) => patch("payeeAddress", event.target.value)} /></Field>
               <Field label="备注" wide><textarea className="input min-h-20" value={form.note} onChange={(event) => patch("note", event.target.value)} /></Field>
             </> : <>
-            {category === "COMPANY_PAYER" && <Field label="关联合同签约主体"><select className="input" value={form.legalEntityKey} onChange={(event) => patch("legalEntityKey", event.target.value)}><option value="">未关联（合同中仍可手动选择）</option>{Object.values(PARTY_B_COMPANIES).map((entity) => <option key={entity.key} value={entity.key}>{entity.label}</option>)}</select><p className="mt-1 text-xs text-slate-500">创建合同时，选择此主体会默认勾选本账户；不会改变已保存合同的账户快照。</p></Field>}
+            {category === "COMPANY_PAYER" && <Field label="关联合同签约主体"><select className="input" value={form.legalEntityKey} onChange={(event) => patch("legalEntityKey", event.target.value)}><option value="">未关联（开票／付款时需明确所属公司）</option>{Object.values(PARTY_B_COMPANIES).map((entity) => <option key={entity.key} value={entity.key}>{entity.label}</option>)}</select><p className="mt-1 text-xs text-slate-500">用于按所属公司筛选开票及付款账户；不会改变已保存单据的账户快照。</p></Field>}
             <TextField label={companyLabel} value={form.accountName} setValue={(value) => patch("accountName", value)} />
             <TextField label={category === "CUSTOMER_BILLING" ? "银行账号（选填）" : category === "EMPLOYEE_REIMBURSEMENT" || category === "CHANNEL_PAYEE" ? "收款账号/银行账号" : "银行账号"} value={form.accountNumber} setValue={(value) => patch("accountNumber", value)} />
-            <TextField label={category === "CUSTOMER_BILLING" ? "开户行（选填）" : category === "COMPANY_PAYER" ? "开户银行" : "开户行"} value={form.bankName} setValue={(value) => patch("bankName", value)} />
-            <TextField label="SWIFT Code/税号" value={form.swiftCode} setValue={(value) => patch("swiftCode", value)} />
-            {category === "COMPANY_PAYER" && <TextField label="路由 ABA" value={form.routingNumber} setValue={(value) => patch("routingNumber", value)} />}
+            <TextField label={category === "CUSTOMER_BILLING" ? "开户行（选填）" : category === "COMPANY_PAYER" ? "开户银行／银行名称 Bank Name" : "开户行"} value={form.bankName} setValue={(value) => patch("bankName", value)} />
+            <TextField label="SWIFT Code/税号" value={form.swiftCode} setValue={(value) => patch("swiftCode", value)} />{category==="COMPANY_PAYER"&&<TextField label="排序代码 Sort code" value={form.sortCode} setValue={v=>patch("sortCode",v)}/>}
+            {category === "COMPANY_PAYER" && <TextField label="路由 ABA" value={form.routingNumber} setValue={(value) => patch("routingNumber", value)} />}{category==="COMPANY_PAYER"&&<><TextField label="IBAN" value={form.iban} setValue={v=>patch("iban",v)}/><TextField label="BIC" value={form.bic} setValue={v=>patch("bic",v)}/><TextField label="受益人姓名 BENEFICIARY" value={form.beneficiary} setValue={v=>patch("beneficiary",v)}/></>}
             {category === "COMPANY_PAYER" && <TextField label="账户类型" value={form.bankAccountType} setValue={(value) => patch("bankAccountType", value)} />}
             <TextField label={category === "CUSTOMER_BILLING" ? "银行地址（选填）" : "银行地址"} value={form.bankAddress} setValue={(value) => patch("bankAddress", value)} />
             </>}
@@ -1586,7 +1589,7 @@ function ProfileForm({ data, disabled, onSubmit }: FormProps) {
                   bankName: form.bankName,
                   accountNumber: form.accountNumber,
                   currency: form.currency,
-                  swiftCode: form.swiftCode,
+                  swiftCode: form.swiftCode, sortCode: form.sortCode, iban:form.iban, bic:form.bic, beneficiary:form.beneficiary, supportedCurrencies:(form.supportedCurrencies||form.currency).split(",").filter(Boolean),
                   bankAddress: form.bankAddress,
                   payeeAddress: form.payeeAddress,
                   routingNumber: form.routingNumber,
@@ -1622,7 +1625,7 @@ function LegacyProfileForm({ data, disabled, onSubmit }: FormProps) {
     accountName: "",
     accountNumber: "",
     bankName: "",
-    swiftCode: "",
+    swiftCode: "", sortCode: "", iban: "", bic: "", beneficiary: "", supportedCurrencies: "",
     currency: "CNY",
     taxNumber: "",
     address: "",

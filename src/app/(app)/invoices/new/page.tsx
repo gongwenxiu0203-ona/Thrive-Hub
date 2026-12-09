@@ -141,7 +141,7 @@ export default async function NewInvoicePage({
           selectedContract?.bankAccounts[0]?.key ??
           null,
         bankSnapshot:
-          selectedContract?.bankAccounts.find(
+          options.bankAccounts.find(
             (account) => account.key === manualPrefill.bankAccountKey,
           ) ??
           selectedContract?.bankAccounts[0] ??

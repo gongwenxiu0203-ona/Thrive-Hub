@@ -1,3 +1,4 @@
+import {accountCurrencies} from './accountCurrencies';
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createTwoStageFinanceApproval } from "@/lib/financeApproval";
@@ -33,7 +34,7 @@ export async function ensureChannelPaymentRequest(
   const amount = Math.round((due - paid + Number.EPSILON) * 100) / 100;
   if (amount <= 0) throw new Error("该渠道周期没有待付余额。");
   const currency = streamType === "COMMISSION" ? (period.commissionReceivedCurrency ?? "USD") : (period.fixedFeeReceivedCurrency ?? "USD");
-  const candidates = await tx.financeAccountProfile.findMany({ where: { status: "ACTIVE", accountType: { in: ["COMPANY_BANK", "COMPANY_PAYER"] }, canPay: true, currency: currency === "RMB" ? "CNY" : currency, isDefault: true }, orderBy: { createdAt: "asc" } });
+  const candidates = (await tx.financeAccountProfile.findMany({ where: { status: "ACTIVE", accountType: { in: ["COMPANY_BANK", "COMPANY_PAYER"] }, canPay: true, isDefault: true }, orderBy: { createdAt: "asc" } })).filter(a=>accountCurrencies(a).includes(currency === "RMB" ? "CNY" : currency));
   if(new Set(candidates.map(companyAccountEntityKey)).size>1)throw new Error('该币种有多个公司主体的默认付款账户，无法确定渠道付款主体，请财务核对后手工选择，禁止自动选取。');
   const payer = candidates[0];
   if (!payer) throw new Error(`未配置 ${currency} 的默认付款账户，不能自动创建付款申请。`);
