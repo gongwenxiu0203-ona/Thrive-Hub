@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {PaymentAccountSelector} from '../src/components/finance/PaymentAccountSelector';
+import {paymentAccountDisabledReasons} from '../src/lib/paymentAccountRules';
+const bad={id:'legacy-linked',label:'Original directory',accountName:'Fixture',accountNumber:'TEST-001',currency:'CNY',supportedCurrencies:[],canPay:true,status:'ACTIVE',legalEntityKey:'THRAIVE'};
+const good={...bad,id:'explicit-usd',label:'USD account',currency:'USD',supportedCurrencies:['USD']};
+const html=renderToStaticMarkup(React.createElement(PaymentAccountSelector,{accounts:[bad,good],currency:'USD',entity:'THRAIVE',value:'',emptyAccountId:bad.id,emptyLabel:'沿用原账户',onChange:()=>{}}));
+assert.ok(html.includes('当前目录不可用'));
+assert.ok(html.includes('当前账户支持CNY'));
+assert.ok(html.includes('沿用账户（当前目录校验资料，非历史快照）'));
+assert.ok(html.includes('USD account'));
+assert.ok(paymentAccountDisabledReasons(bad,{currency:'USD',payerEntity:'THRAIVE'}).length);
+assert.equal(paymentAccountDisabledReasons(good,{currency:'USD',payerEntity:'THRAIVE'}).length,0);
+assert.ok(paymentAccountDisabledReasons({...good,canPay:false},{currency:'USD'}).length);
+console.log('Inherited payment account directory regression passed');

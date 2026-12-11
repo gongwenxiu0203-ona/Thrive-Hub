@@ -1,4 +1,8 @@
 # Thrive Hub Handover
+## 2026-12-11 开票完成漏同步与付款账户币种误导（用户授权发布）
+- 生产只读确认两笔 Eufymake EUR2200 MANUAL申请（BR-20261204060039-ADFE26、BR-20261204055954-D92851）各有全额ISSUED票，但申请PROCESSING，无分账links/allocations。updateInvoice草稿直接保存ISSUED漏ensureAR/refresh状态；已补同事务同步。手动申请不会自动创建客户分账，不能凭发票自行生成分账避免重复。
+- PAY-20261205041912-72425C实际关联当前香港Payoneer目录CNY；同账号另有USD Citibank可付项。历史账户显示USD原系单据币种冒充历史，已修未记录及当前目录可用原因展示；不改生产账户币种/历史绑定，可明确选择USD有效账户并填修正原因。
+- 本轮无Schema改动、无生产写入、无真实推送；历史修复需先dry-run再确认执行。回归：付款组件+规则、真实SQLite付款全链通过；草稿编辑开具EUR真实SQLite验证AR/issuedAt/COMPLETED均通过。新增diagnose-eur-billing.cjs默认只读。用户已授权commit/push、手动部署；完整npm run build通过（88/88、exit0），独立tsc和专项通过，发布复审无阻断。生产只读当前66dcafb，备份2026-12-11 03:01:50 integrity=ok。无新增迁移/依赖。历史两单未写修复，未代部署。
 
 ## 2026-12-08 公司账户多币种与 Invoice 银行字段（2026-12-09授权发布）
 

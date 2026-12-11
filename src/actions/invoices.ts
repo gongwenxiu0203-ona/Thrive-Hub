@@ -1501,9 +1501,17 @@ export async function updateInvoice(
       await tx.invoiceContract.createMany({
         data: contractLinks.map((link) => ({ ...link, invoiceId: id })),
       });
+      if (invoiceData.status === "ISSUED") {
+        const issued = await tx.invoice.findUniqueOrThrow({where:{id},select:{id:true,invoiceNo:true,customerId:true,invoiceDate:true,dueDate:true,totalAmount:true,currency:true,accountsReceivableId:true,billingRequestId:true}});
+        await tx.invoice.update({where:{id},data:{issuedAt:new Date()}});
+        await ensureAccountsReceivableForIssuedInvoice(tx,issued);
+        await refreshBillingRequestStatus(tx,issued.billingRequestId,session.userId,{id:issued.id,invoiceNo:issued.invoiceNo});
+      }
     });
     revalidatePath("/invoices");
     revalidatePath(`/invoices/${id}`);
+    revalidatePath("/finance/workbench");
+    revalidatePath("/finance/receivables");
     return { ok: true, id, invoiceNo: existing.invoiceNo };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
@@ -1667,6 +1675,7 @@ export async function setInvoiceStatus(
     revalidatePath("/invoices");
     revalidatePath(`/invoices/${id}`);
     revalidatePath('/finance/workbench');
+    revalidatePath("/finance/receivables");
     return { ok: true, id, invoiceNo: existing.invoiceNo };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
@@ -1701,6 +1710,7 @@ export async function softDeleteInvoice(
     }
     revalidatePath("/invoices");
     revalidatePath('/finance/workbench');
+    revalidatePath("/finance/receivables");
     return { ok: true, id, invoiceNo: existing.invoiceNo };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };

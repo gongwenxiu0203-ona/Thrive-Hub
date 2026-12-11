@@ -563,7 +563,8 @@ export default async function FinanceWorkbenchPage({
   const paymentRecoveryFor = (row: {id:string;version:number;returnedAmount:number;actualPayerSnapshot:string;originalPayerSnapshot:string;payerEntity:string;currency:string}) => ({
     version:row.version,returnedAmount:row.returnedAmount,payerEntity:row.payerEntity,
     actualPayerSnapshot:row.actualPayerSnapshot,originalPayerSnapshot:row.originalPayerSnapshot,
-    originalPayerLabel: paymentPayerLabel(row.originalPayerSnapshot, row.id),
+    baselinePayerAccountId: (()=>{const record=[...paymentRequests,...myPaymentRequests].find(r=>r.id===row.id);const a=auditMetadata(row.actualPayerSnapshot),o=auditMetadata(row.originalPayerSnapshot),l=auditMetadata(record?.payeeSnapshot??'{}');const direct=[a.id,o.id,l.payerProfileId].find(v=>typeof v==='string'&&v.trim());if(direct)return String(direct);const matches=companyPaymentAccounts.filter(p=>!!record?.payerAccountKey&&(p.id===record.payerAccountKey||p.payerAccountKey===record.payerAccountKey));return matches.length===1?matches[0].id:undefined;})(),
+originalPayerLabel: paymentPayerLabel(row.originalPayerSnapshot, row.id),
     actualPayerLabel: paymentPayerLabel(row.actualPayerSnapshot, row.id),
     payerEntityKey:companyAccountEntityKey({legalEntity:row.payerEntity})??undefined,
     originalPayerDetails:paymentPayerDetails(row.originalPayerSnapshot,row.id),
@@ -578,7 +579,7 @@ export default async function FinanceWorkbenchPage({
     const name=saved.accountName??legacy.payerAccountName??profile?.accountName;
     const bank=saved.bankName??legacy.payerBankName??profile?.bankName;
     const number=saved.accountNumber??legacy.payerAccountNumber??profile?.accountNumber;
-    return name?[name,bank,record?.currency,number?`尾号 ${String(number).slice(-4)}`:null].filter(Boolean).join(' · '):'未保存原付款账户，请选择实际付款账户';
+    return name?[name,bank,saved.currency??legacy.payerCurrency,number?`尾号 ${String(number).slice(-4)}`:null].filter(Boolean).join(' · '):'未保存原付款账户，请选择实际付款账户';
   }
   function paymentPayerDetails(snapshot:string,id:string){
     const record=[...paymentRequests,...myPaymentRequests].find(r=>r.id===id);
@@ -587,7 +588,7 @@ export default async function FinanceWorkbenchPage({
     const hasSnapshot=!!saved.accountName;const hasEmbedded=!!old.payerAccountName;
     const value=(field:string,legacy:string)=>String((hasSnapshot?saved[field]:hasEmbedded?old[legacy]:(profile as unknown as Record<string,unknown>|undefined)?.[field])??'未记录');
     const beneficiary=value('beneficiary','payerBeneficiary');
-    return [{label:'付款主体',value:record?.payerEntity??'未记录'},{label:'账户名称',value:hasSnapshot?String(saved.name??'未记录'):hasEmbedded?'原申请付款账户':profile?.name??'未记录'},{label:'户名',value:value('accountName','payerAccountName')},{label:'受益人 BENEFICIARY',value:beneficiary==='未记录'?value('accountName','payerAccountName'):beneficiary},{label:'银行名称 Bank Name',value:value('bankName','payerBankName')},{label:'账号',value:value('accountNumber','payerAccountNumber')},{label:'付款币种',value:record?.currency??'未记录'},{label:'SWIFT',value:value('swiftCode','payerSwiftCode')},{label:'Sort code',value:value('sortCode','payerSortCode')},{label:'路由 ABA',value:value('routingNumber','payerRoutingNumber')},{label:'IBAN',value:value('iban','payerIban')},{label:'BIC',value:value('bic','payerBic')},{label:'资料来源',value:hasSnapshot?'原操作保存的账户快照':hasEmbedded?'原申请保存的付款账户信息；未保存字段显示未记录':profile?'原申请仅关联账户，展示当前目录资料，不代表历史快照':'原申请未保存具体付款账户，无法还原，请手动选择实际付款账户'}];
+    return [{label:'付款主体',value:record?.payerEntity??'未记录'},{label:'账户名称',value:hasSnapshot?String(saved.name??'未记录'):hasEmbedded?'原申请付款账户':profile?.name??'未记录'},{label:'户名',value:value('accountName','payerAccountName')},{label:'受益人 BENEFICIARY',value:beneficiary==='未记录'?value('accountName','payerAccountName'):beneficiary},{label:'银行名称 Bank Name',value:value('bankName','payerBankName')},{label:'账号',value:value('accountNumber','payerAccountNumber')},{label:'账户币种',value:value('currency','payerCurrency')},{label:'本单付款币种',value:record?.currency??'未记录'},{label:'SWIFT',value:value('swiftCode','payerSwiftCode')},{label:'Sort code',value:value('sortCode','payerSortCode')},{label:'路由 ABA',value:value('routingNumber','payerRoutingNumber')},{label:'IBAN',value:value('iban','payerIban')},{label:'BIC',value:value('bic','payerBic')},{label:'资料来源',value:hasSnapshot?'原操作保存的账户快照':hasEmbedded?'原申请保存的付款账户信息；未保存字段显示未记录':profile?'原申请仅关联账户，展示当前目录资料，不代表历史快照':'原申请未保存具体付款账户，无法还原，请手动选择实际付款账户'}];
   }
   const visibleExpenseIds = [...new Set([...expenseClaims,...myExpenseClaims].map((row) => row.id))];
   const historyScope = [{entityType:"BILLING_REQUEST",entityId:{in:visibleBillingIds}}, {entityType:"PAYMENT_REQUEST",entityId:{in:visiblePaymentIds}}, {entityType:"EXPENSE_CLAIM",entityId:{in:visibleExpenseIds}}];

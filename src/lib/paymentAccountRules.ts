@@ -13,7 +13,7 @@ export function paymentAccountDisabledReasons(account:PaymentAccountEligibility,
  if(account.status!=='ACTIVE')reasons.push('账户已停用');
  if(account.canPay!==true)reasons.push('未启用付款用途');
  if(account.accountType&&!['COMPANY_BANK','COMPANY_PAYER'].includes(account.accountType))reasons.push('不是公司账户');
- const curr=normalizePaymentCurrency(context.currency);if(!accountCurrencies(account).length)reasons.push('账户未配置币种');else if(curr&&!accountCurrencies(account).includes(curr))reasons.push(`币种不匹配（账户${normalizePaymentCurrency(account.currency)}，本单${curr}）`);
+ const curr=normalizePaymentCurrency(context.currency);if(!accountCurrencies(account).length)reasons.push('账户未配置币种');else if(curr&&!accountCurrencies(account).includes(curr))reasons.push(`币种不匹配（当前账户支持${accountCurrencies(account).join("/")}，本单${curr}）`);
  const key=companyAccountEntityKey(account);if(!key)reasons.push('账户未配置公司归属');
  const requested=paymentCompanyKey(context.payerEntityKey)||paymentCompanyKey(context.payerEntity);
  if((context.payerEntityKey||context.payerEntity)&&!requested)reasons.push('付款单主体未识别，请核对公司归属');
