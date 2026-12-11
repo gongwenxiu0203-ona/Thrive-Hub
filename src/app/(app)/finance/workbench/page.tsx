@@ -1,3 +1,4 @@
+import { receivableFxSnapshot } from "@/lib/receivableFxSnapshot";
 import { redirect } from "next/navigation";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -550,6 +551,7 @@ export default async function FinanceWorkbenchPage({
     ]);
   const financeUserMap = new Map(financeUsers.map((row) => [row.id, row.name]));
   const approvalPolicies = await resolveFinancePoliciesForDisplay(prisma);
+  const receivableFxEvents = receivables.length ? await prisma.financeAuditLog.findMany({where:{entityType:'ACCOUNTS_RECEIVABLE',entityId:{in:receivables.map(row=>row.id)},action:'CREATE_FROM_ARCHIVED_INVOICE'},select:{entityId:true,metadata:true}}) : [];
   const domesticDetailsById = new Map(await Promise.all(billingRequests.filter(row=>row.documentType==='DOMESTIC').map(async row=>[row.id,await resolveDomesticBillingDetails(prisma,row.applicantNote,row.customerId)] as const)));
   // Personal submission history is independent of the processing workbench filters/paging.
   const [myBillingRequests,myPaymentRequests,myExpenseClaims] = await Promise.all([
@@ -793,6 +795,7 @@ originalPayerLabel: paymentPayerLabel(row.originalPayerSnapshot, row.id),
                 row.invoices[0]?.domesticDocument?.originalFileUrl ?? null,
               currency: row.currency,
               invoiceAmount: row.invoiceAmount,
+              fxSnapshotRate: receivableFxSnapshot(row,receivableFxEvents.filter(event=>event.entityId===row.id)),
               receivedAmount: row.receivedAmount,
               allocatedAmount: row.receiptAllocations.reduce(
                 (sum, allocation) => sum + allocation.allocatedAmount,

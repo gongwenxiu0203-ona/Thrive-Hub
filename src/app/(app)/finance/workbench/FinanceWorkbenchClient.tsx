@@ -68,6 +68,7 @@ type ReceivableRow = {
   originalFileUrl: string | null;
   currency: string;
   invoiceAmount?: number;
+  fxSnapshotRate?: number | null;
   receivedAmount?: number;
   allocatedAmount: number;
   lastReceiptNo: string | null;
@@ -922,6 +923,7 @@ export function FinanceWorkbenchClient({
                             <p className="text-xs font-normal text-emerald-700">已收 {money(row.allocatedAmount || row.receivedAmount || 0, row.currency)}</p>
                           </>
                         ) : money(row.balance, row.currency)}
+                        {!['CNY','RMB'].includes(row.currency.toUpperCase()) && <p className="mt-1 text-xs font-normal text-slate-500">{row.fxSnapshotRate ? `汇率快照：1 ${row.currency} = ${row.fxSnapshotRate} CNY` : '按原币显示 · 汇率未记录'}</p>}
                       </td>
                       <td className="px-5 text-right">
                         {canEditReceipt && receivablePagination.status === "open" ? (

@@ -1,4 +1,8 @@
 # Thrive Hub Handover
+## 2026-12-11 历史两笔开票状态已生产修复
+- 用户明确要求仅先修开票状态，不新增汇率表。执行前verified完整备份/root/www/backups/before_billing_status_repair_1796959734307.db。
+- 严格事务核对两BR为PROCESSING、EUR2200且各唯一未删除ISSUED EUR2200，更新COMPLETED和本次修复时间；待处理step2同步APPROVED，明确管理员巩文秀身份留FinanceAuditLog REPAIR_BILLING_COMPLETION。无真实通知。
+- BR-20261204055954-D92851→Invoice2026120902；BR-20261204060039-ADFE26→Invoice2026120401。独立只读复核均COMPLETED；原Invoice/金额/账户/附件/汇率均不改。两Invoice缺应收关联仍未补建，不代表应收链路已完整。另本地补应收原币/汇率快照展示：仅明确归档审计金额币种汇率匹配且非默认1才显示快照，其他显示原币及汇率未记录，不改金额/Schema/生产显示，用户授权commit/push并手动部署；独立tsc、规则专项、发布复审通过，完整npm run build 88/88页exit0。无新增迁移/依赖。服务器当前5c756a4，最新每日备份2026-12-11 03:01:50 integrity=ok，本次状态修复前verified备份另存。未代部署汇率展示。
 ## 2026-12-11 开票完成漏同步与付款账户币种误导（用户授权发布）
 - 生产只读确认两笔 Eufymake EUR2200 MANUAL申请（BR-20261204060039-ADFE26、BR-20261204055954-D92851）各有全额ISSUED票，但申请PROCESSING，无分账links/allocations。updateInvoice草稿直接保存ISSUED漏ensureAR/refresh状态；已补同事务同步。手动申请不会自动创建客户分账，不能凭发票自行生成分账避免重复。
 - PAY-20261205041912-72425C实际关联当前香港Payoneer目录CNY；同账号另有USD Citibank可付项。历史账户显示USD原系单据币种冒充历史，已修未记录及当前目录可用原因展示；不改生产账户币种/历史绑定，可明确选择USD有效账户并填修正原因。
